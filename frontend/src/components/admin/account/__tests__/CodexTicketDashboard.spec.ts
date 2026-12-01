@@ -4,11 +4,11 @@ import { ref } from 'vue'
 import CodexTicketDashboard from '../CodexTicketDashboard.vue'
 import type { Account } from '@/types'
 
-const { events, fingerprint, ownKeys, invalidation, diagnose, getById, harvest } = vi.hoisted(() => ({
-  events: vi.fn(), fingerprint: vi.fn(), ownKeys: vi.fn(), invalidation: vi.fn(), diagnose: vi.fn(), getById: vi.fn(), harvest: vi.fn()
+const { events, fingerprint, ownKeys, invalidation, diagnose, getById, harvest, refreshFingerprint } = vi.hoisted(() => ({
+  events: vi.fn(), fingerprint: vi.fn(), ownKeys: vi.fn(), invalidation: vi.fn(), diagnose: vi.fn(), getById: vi.fn(), harvest: vi.fn(), refreshFingerprint: vi.fn()
 }))
 vi.mock('@/api/admin/codexTickets', () => ({
-  events, fingerprint, ownKeys, invalidation, diagnose, harvest, refreshFingerprint: vi.fn()
+  events, fingerprint, ownKeys, invalidation, diagnose, harvest, refreshFingerprint
 }))
 vi.mock('@/api/admin', () => ({ adminAPI: { accounts: { getById } } }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: ref('zh-CN'), t: (key: string) => key }) }))
@@ -37,6 +37,7 @@ describe('Codex ticket dashboard', () => {
     vi.clearAllMocks()
     diagnose.mockReset()
     fingerprint.mockResolvedValue({ commit: 'abc123', models: ['gpt-5.6-sol', 'gpt-5.5'] })
+    refreshFingerprint.mockResolvedValue({ commit: 'abc123', models: ['gpt-5.6-sol', 'gpt-5.5'] })
     getById.mockResolvedValue(account)
     ownKeys.mockResolvedValue([{ id: 4, name: 'Billing Key', status: 'active', quota: 0, quota_used: 0 }])
     events.mockImplementation((_id: number, params: { filter: string }) => Promise.resolve({
@@ -70,6 +71,24 @@ describe('Codex ticket dashboard', () => {
     await flushPromises()
     expect(invalidation).toHaveBeenCalledWith(19, 2)
     expect(wrapper.text()).toContain('old-secret')
+    wrapper.unmount()
+  })
+
+  it('shows an actionable localized error when the fingerprint source format is unsupported', async () => {
+    refreshFingerprint.mockRejectedValue({
+      reason: 'CODEX_FINGERPRINT_SOURCE_INCOMPATIBLE',
+      message: 'Fingerprint source format is not supported by this server; the current version was kept'
+    })
+    const wrapper = mountDashboard()
+    await flushPromises()
+
+    const updateButton = wrapper.findAll('button').find(button => button.text() === '校验并更新')
+    expect(updateButton).toBeDefined()
+    await updateButton!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('abc123')
+    expect(wrapper.text()).toContain('指纹源格式与当前服务版本不兼容，当前版本已保留。')
     wrapper.unmount()
   })
 

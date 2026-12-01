@@ -217,7 +217,10 @@ func TestCodexTicketAllowWithoutTicketPrecedenceAndInjection(t *testing.T) {
 			svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: test.failClosed}, nil)
 			svc.settingService = &SettingService{settingRepo: repo}
 			account := ticketTestAccount(41)
-			account.Extra = map[string]any{}
+			account.Extra = map[string]any{
+				codexTicketAccountEnabledKey: true,
+				codexTicketModelsEnabledKey:  map[string]bool{"gpt-6-astra": true},
+			}
 			if test.account != nil {
 				account.Extra["codex_allow_without_ticket"] = *test.account
 			}

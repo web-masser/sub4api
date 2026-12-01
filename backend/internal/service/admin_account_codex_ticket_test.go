@@ -29,3 +29,26 @@ func TestCreateAccountDropsUserSuppliedCodexTickets(t *testing.T) {
 	require.NotContains(t, account.Extra, "codex_turn_ticket:custom")
 	require.Equal(t, true, account.Extra["custom"])
 }
+
+func TestCreateAccountDefaultsCodexTicketParticipationOff(t *testing.T) {
+	for _, accountType := range []string{AccountTypeOAuth, AccountTypeSetupToken} {
+		t.Run(accountType, func(t *testing.T) {
+			account, err := buildAccountForCreate(&CreateAccountInput{Platform: PlatformOpenAI, Type: accountType}, nil)
+			require.NoError(t, err)
+			require.Equal(t, false, account.Extra[codexTicketAccountEnabledKey])
+			require.Equal(t, map[string]any{}, account.Extra[codexTicketModelsEnabledKey])
+			require.False(t, CodexTicketHarvestEnabled(account, "gpt-6-astra"))
+		})
+	}
+}
+
+func TestCreateAccountIgnoresExplicitCodexTicketParticipation(t *testing.T) {
+	account, err := buildAccountForCreate(&CreateAccountInput{Platform: PlatformOpenAI, Type: AccountTypeOAuth}, map[string]any{
+		codexTicketAccountEnabledKey: true,
+		codexTicketModelsEnabledKey:  map[string]any{"gpt-6-astra": true},
+	})
+	require.NoError(t, err)
+	require.Equal(t, false, account.Extra[codexTicketAccountEnabledKey])
+	require.Equal(t, map[string]any{}, account.Extra[codexTicketModelsEnabledKey])
+	require.False(t, CodexTicketHarvestEnabled(account, "gpt-6-astra"))
+}

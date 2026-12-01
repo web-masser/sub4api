@@ -8,6 +8,7 @@ import usersAPI from './users'
 import groupsAPI from './groups'
 import accountsAPI from './accounts'
 import proxiesAPI from './proxies'
+import reauthorizeAPI from './reauthorize'
 import redeemAPI from './redeem'
 import promoAPI from './promo'
 import announcementsAPI from './announcements'
@@ -37,6 +38,7 @@ import adminComplianceAPI from './compliance'
 import auditAPI from './audit'
 import pluginsAPI from './plugins'
 import userRequestAuditAPI from './userRequestAudit'
+import emailsAPI from './emails'
 
 /**
  * Unified admin API object for convenient access
@@ -47,6 +49,7 @@ export const adminAPI = {
   groups: groupsAPI,
   accounts: accountsAPI,
   proxies: proxiesAPI,
+  reauthorize: reauthorizeAPI,
   redeem: redeemAPI,
   promo: promoAPI,
   announcements: announcementsAPI,
@@ -76,6 +79,7 @@ export const adminAPI = {
   audit: auditAPI,
   plugins: pluginsAPI,
   userRequestAudit: userRequestAuditAPI,
+  emails: emailsAPI,
 }
 
 export {
@@ -84,6 +88,7 @@ export {
   groupsAPI,
   accountsAPI,
   proxiesAPI,
+  reauthorizeAPI,
   redeemAPI,
   promoAPI,
   announcementsAPI,
@@ -112,7 +117,8 @@ export {
   adminComplianceAPI,
   auditAPI,
   pluginsAPI,
-  userRequestAuditAPI
+  userRequestAuditAPI,
+  emailsAPI
 }
 
 export default adminAPI
@@ -131,3 +137,15 @@ export type {
   PluginUISession,
   PluginTestResult
 } from './plugins'
+export type {
+  EmailMailboxType,
+  Kyon888CDKQuota,
+  Kyon888Config,
+  Kyon888AuthorizeOptions,
+  UpdateKyon888ConfigRequest,
+  EmailBatch,
+  EmailRecord,
+  EmailListResponse,
+  EmailImportResponse,
+  EmailRefreshAllResponse
+} from './emails'

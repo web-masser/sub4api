@@ -18,40 +18,52 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestCodexTicketModelParticipationRequiresExplicitFalse(t *testing.T) {
+func TestCodexTicketModelParticipationRequiresExplicitTrue(t *testing.T) {
 	const model = "gpt-6-astra"
 	for _, test := range []struct {
-		name     string
-		models   any
-		excluded bool
+		name    string
+		models  any
+		enabled bool
 	}{
 		{name: "missing"},
 		{name: "empty", models: map[string]any{}},
-		{name: "typed false", models: map[string]bool{model: false}, excluded: true},
-		{name: "json false", models: map[string]any{model: false}, excluded: true},
-		{name: "enabled", models: map[string]bool{model: true}},
-		{name: "other model", models: map[string]bool{"gpt-5.5": false}},
-		{name: "string false", models: map[string]any{model: "false"}},
+		{name: "typed false", models: map[string]bool{model: false}},
+		{name: "json false", models: map[string]any{model: false}},
+		{name: "enabled", models: map[string]bool{model: true}, enabled: true},
+		{name: "other model", models: map[string]bool{"gpt-5.5": true}},
+		{name: "string true", models: map[string]any{model: "true"}},
 		{name: "null", models: map[string]any{model: nil}},
-		{name: "invalid map", models: "false"},
+		{name: "invalid map", models: "true"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			account := ticketTestAccount(71)
-			account.Extra = map[string]any{"codex_allow_without_ticket": false, codexTicketModelsEnabledKey: test.models}
+			account.Extra = map[string]any{
+				codexTicketAccountEnabledKey: true,
+				"codex_allow_without_ticket": false,
+				codexTicketModelsEnabledKey:  test.models,
+			}
 			svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true}, nil)
-			require.Equal(t, !test.excluded, CodexTicketHarvestEnabled(account, model))
-			require.Equal(t, !test.excluded, svc.openAICodexTicketBlocksAccount(account, model))
-			require.Equal(t, test.excluded, OpenAICodexAllowsWithoutTicket(account, "  "+model+"  ", false))
-			require.True(t, svc.openAICodexTicketBlocksAccount(account, "gpt-5.6-sol"), "one excluded model cannot exempt another")
+			require.Equal(t, test.enabled, CodexTicketHarvestEnabled(account, model))
+			require.Equal(t, test.enabled, svc.openAICodexTicketBlocksAccount(account, model))
+			require.Equal(t, !test.enabled, OpenAICodexAllowsWithoutTicket(account, "  "+model+"  ", false))
 			for _, status := range OpenAICodexTicketStatuses(account, svc.openAICodexTicketConfig(), time.Now()) {
 				if status.Model == model {
-					require.Equal(t, !test.excluded, status.Blocked)
+					require.Equal(t, test.enabled, status.Blocked)
 				}
 			}
 		})
 	}
-	require.False(t, OpenAICodexAllowsWithoutTicket(nil, "", false), "reading global policy has no model participation override")
+	require.False(t, OpenAICodexAllowsWithoutTicket(nil, "", false), "nil account still follows the global policy")
 	require.True(t, OpenAICodexAllowsWithoutTicket(nil, "", true))
+}
+
+func TestCodexTicketAccountParticipationRequiresExplicitTrue(t *testing.T) {
+	account := ticketTestAccount(72)
+	account.Extra = map[string]any{
+		codexTicketModelsEnabledKey: map[string]bool{"gpt-6-astra": true},
+	}
+	require.False(t, CodexTicketHarvestEnabled(account, "gpt-6-astra"))
+	require.True(t, OpenAICodexAllowsWithoutTicket(account, "gpt-6-astra", false))
 }
 
 func TestCodexTicketModelParticipationReenableRestoresPolicy(t *testing.T) {
@@ -72,7 +84,7 @@ func TestCodexTicketModelParticipationHTTPAndWebSocketRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, savedTicket := range []bool{false, true} {
 		account := ticketTestAccount(71)
-		account.Extra = map[string]any{"codex_allow_without_ticket": false,
+		account.Extra = map[string]any{codexTicketAccountEnabledKey: true, "codex_allow_without_ticket": false,
 			codexTicketModelsEnabledKey: map[string]bool{"gpt-6-astra": false, "gpt-5.6-sol": true}}
 		if savedTicket {
 			account.Extra[openAICodexTicketExtraKey("gpt-6-astra")] = verifiedTicket(account, "gpt-6-astra", "saved-state", "__oailb=saved")
@@ -143,7 +155,7 @@ func TestCodexTicketModelParticipationUsesActualOutboundModel(t *testing.T) {
 				resetOpenAIAdvancedSchedulerSettingCacheForTest()
 				account := ticketTestAccount(71)
 				account.Schedulable, account.Concurrency = true, 1
-				account.Extra = map[string]any{"codex_allow_without_ticket": false,
+				account.Extra = map[string]any{codexTicketAccountEnabledKey: true, "codex_allow_without_ticket": false,
 					codexTicketModelsEnabledKey: map[string]bool{"gpt-6-astra": false, "gpt-5.6-sol": true}}
 				if test.mapped != "" {
 					account.Credentials["model_mapping"] = map[string]any{test.requested: test.mapped}

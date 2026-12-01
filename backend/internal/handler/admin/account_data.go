@@ -433,13 +433,20 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 
 		enrichCredentialsFromIDToken(&item)
 
+		extra := make(map[string]any, len(item.Extra))
+		for key, value := range item.Extra {
+			if key == "codex_ticket_harvest_enabled" || key == "codex_ticket_harvest_models" {
+				continue
+			}
+			extra[key] = value
+		}
 		accountInput := &service.CreateAccountInput{
 			Name:                 item.Name,
 			Notes:                item.Notes,
 			Platform:             item.Platform,
 			Type:                 item.Type,
 			Credentials:          item.Credentials,
-			Extra:                item.Extra,
+			Extra:                extra,
 			ProxyID:              proxyID,
 			Concurrency:          item.Concurrency,
 			Priority:             item.Priority,

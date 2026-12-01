@@ -134,7 +134,9 @@ func TestCodexTicketParticipationBypassesMissingTicketGateUntilReenabled(t *test
 			require.NoError(t, err)
 		}
 		for _, status := range OpenAICodexTicketStatuses(account, svc.openAICodexTicketConfig(), time.Now()) {
-			require.Equal(t, enabled && status.Model != "gpt-6-astra", status.Blocked)
+			if status.Model == "gpt-5.6-sol" {
+				require.Equal(t, enabled, status.Blocked)
+			}
 		}
 		require.False(t, svc.openAICodexTicketBlocksAccount(account, "gpt-6-astra"), "excluded model stays exempt when the account opts back in")
 		require.Equal(t, false, account.Extra["codex_allow_without_ticket"], "the saved policy must not change")

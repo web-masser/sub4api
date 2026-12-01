@@ -290,6 +290,8 @@ func TestCodexTicketGPT62GroupKeepsModelTicketsSeparate(t *testing.T) {
 			svc, account, _ := challengeHarvestService(t, upstream)
 			svc.cfg.Gateway.OpenAICodexTicket.FailClosed = true
 			account.Extra = map[string]any{
+				codexTicketAccountEnabledKey:     true,
+				codexTicketModelsEnabledKey:      map[string]bool{modelTraceGPT62Sol: true, modelTraceGPT62Astra: true},
 				openAICodexTicketExtraKey(other): verifiedTicket(account, other, issued[other], ""),
 			}
 			require.True(t, svc.codexTicketSupportedModel(requested))

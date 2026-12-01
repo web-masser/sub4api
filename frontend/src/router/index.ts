@@ -553,6 +553,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/emails',
+    name: 'AdminEmailManagement',
+    component: () => import('@/views/admin/EmailManagementView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Email Management',
+      titleKey: 'admin.emails.title',
+      descriptionKey: 'admin.emails.description'
+    }
+  },
+  {
     path: '/admin/plugins',
     name: 'AdminPlugins',
     component: () => import('@/views/admin/PluginsView.vue'),

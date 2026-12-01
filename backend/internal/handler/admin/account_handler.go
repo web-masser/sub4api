@@ -1326,6 +1326,23 @@ func (h *AccountHandler) scheduleOpenAIResponsesProbe(account *service.Account) 
 	}()
 }
 
+// scheduleOpenAI401Probe performs the one-time health check required when an
+// account enables automatic 401 reauthorization. The probe is deliberately
+// detached from the HTTP request because it may wait on the upstream.
+func (h *AccountHandler) scheduleOpenAI401Probe(accountID int64) {
+	if h == nil || h.accountTestService == nil || accountID <= 0 {
+		return
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("openai_auto_reauth_enable_probe_panic", "account_id", accountID, "recover", r)
+			}
+		}()
+		h.accountTestService.ProbeOpenAIOAuth401(context.Background(), accountID)
+	}()
+}
+
 // Delete handles deleting an account
 // DELETE /api/v1/admin/accounts/:id
 func (h *AccountHandler) Delete(c *gin.Context) {
@@ -2884,6 +2901,56 @@ func (h *AccountHandler) SetSchedulable(c *gin.Context) {
 	}
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+}
+
+type SetAutoReauthRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// SetAutoReauth handles toggling an OpenAI OAuth account's 401 自动授权 switch.
+// PUT /api/v1/admin/accounts/:id/auto-reauth
+func (h *AccountHandler) SetAutoReauth(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+
+	var req SetAutoReauthRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	account, err := h.adminService.GetAccount(c.Request.Context(), accountID)
+	if err != nil {
+		response.NotFound(c, "Account not found")
+		return
+	}
+	if account.Platform != service.PlatformOpenAI || !account.IsOAuth() {
+		response.BadRequest(c, "仅支持 openai 平台的 OAuth 账号配置 401 自动授权")
+		return
+	}
+
+	status := service.AutoReauthStatusNone
+	if req.Enabled {
+		status = service.AutoReauthStatusChecking
+	}
+	if err := h.adminService.UpdateAccountExtra(c.Request.Context(), accountID, map[string]any{
+		service.AutoReauthEnabledExtraKey: req.Enabled,
+		service.AutoReauthStatusExtraKey:  status,
+	}); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if req.Enabled {
+		h.scheduleOpenAI401Probe(accountID)
+	}
+
+	response.Success(c, gin.H{
+		"auto_reauth_enabled": req.Enabled,
+		"auto_reauth_status":  status,
+	})
 }
 
 // GetAvailableModels handles getting available models for an account

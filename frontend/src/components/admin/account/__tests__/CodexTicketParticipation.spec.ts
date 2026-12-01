@@ -50,22 +50,29 @@ describe('Ticket participation', () => {
     events.mockResolvedValue({ items: [], total: 0 })
     saveParticipation.mockImplementation(async (_id: number, value: TicketParticipation) => {
       stored = { ...stored, extra: { ...stored.extra, codex_ticket_harvest_enabled: value.enabled, codex_ticket_harvest_models: { ...value.models } },
-        codex_turn_tickets: stored.codex_turn_tickets?.map(status => ({ ...status, harvest_enabled: value.enabled && value.models[status.model] !== false })) }
+        codex_turn_tickets: stored.codex_turn_tickets?.map(status => ({ ...status, harvest_enabled: value.enabled && value.models[status.model] === true })) }
       return value
     })
   })
   afterEach(() => { for (const wrapper of mounted.splice(0)) wrapper.unmount() })
 
-  it('defaults to enabled from stored policy even when runtime harvesting is disabled', async () => {
+  it('defaults to disabled until the account and model are explicitly selected', async () => {
     const wrapper = mountDashboard(stored)
     expect(switches(wrapper).every(item => item.attributes('disabled') !== undefined)).toBe(true)
     await flushPromises()
-    expect(values(wrapper)).toEqual(['true', 'true', 'true'])
+    expect(values(wrapper)).toEqual(['false', 'false', 'false'])
     expect(switches(wrapper).every(item => item.attributes('disabled') === undefined)).toBe(true)
     expect(harvesting(wrapper).every(item => item.attributes('disabled') !== undefined)).toBe(true)
     await switches(wrapper)[1].trigger('click')
     await flushPromises()
-    expect(saveParticipation).toHaveBeenCalledWith(19, { enabled: true, models: { 'gpt-6-astra': false } })
+    expect(saveParticipation).toHaveBeenCalledWith(19, { enabled: false, models: { 'gpt-6-astra': true } })
+    expect(values(wrapper)).toEqual(['false', 'true', 'false'])
+    await switches(wrapper)[0].trigger('click')
+    await flushPromises()
+    expect(saveParticipation).toHaveBeenLastCalledWith(19, { enabled: true, models: { 'gpt-6-astra': true } })
+    expect(values(wrapper)).toEqual(['true', 'true', 'false'])
+    expect(harvesting(wrapper)[0].attributes('disabled')).toBeUndefined()
+    expect(harvesting(wrapper)[1].attributes('disabled')).toBeDefined()
   })
 
   it('restores all disabled choices, edits models while the account is off, and preserves unrelated settings', async () => {
@@ -92,14 +99,15 @@ describe('Ticket participation', () => {
     expect(values(wrapper)).toEqual(['true', 'true', 'false'])
   })
 
-  it('only explicit false disables a saved choice', async () => {
+  it('only explicit true enables a saved choice', async () => {
     stored = account(19, { codex_ticket_harvest_enabled: 0, codex_ticket_harvest_models: { 'gpt-6-astra': 'false', 'gpt-5.6-sol': false } })
     const wrapper = mountDashboard(stored)
     await flushPromises()
-    expect(values(wrapper)).toEqual(['true', 'true', 'false'])
+    expect(values(wrapper)).toEqual(['false', 'false', 'false'])
   })
 
   it('rolls back a failed save and prevents duplicate submissions', async () => {
+    stored = account(19, { codex_ticket_harvest_enabled: true, codex_ticket_harvest_models: { 'gpt-6-astra': true, 'gpt-5.6-sol': true } })
     const saving = deferred<TicketParticipation>()
     saveParticipation.mockReturnValueOnce(saving.promise)
     const wrapper = mountDashboard(stored)
@@ -118,6 +126,7 @@ describe('Ticket participation', () => {
   })
 
   it('retains a successful save if details refresh fails and allows retrying refresh', async () => {
+    stored = account(19, { codex_ticket_harvest_enabled: true, codex_ticket_harvest_models: { 'gpt-6-astra': true, 'gpt-5.6-sol': true } })
     const wrapper = mountDashboard(stored)
     await flushPromises()
     getById.mockRejectedValueOnce(new Error('refresh unavailable'))
@@ -150,7 +159,7 @@ describe('Ticket participation', () => {
     await switches(wrapper)[0].trigger('click')
     await flushPromises()
     expect(saveParticipation).toHaveBeenCalledTimes(1)
-    expect(values(wrapper)[0]).toBe('false')
+    expect(values(wrapper)[0]).toBe('true')
   })
 
   it('ignores a previous account detail response', async () => {
@@ -167,6 +176,7 @@ describe('Ticket participation', () => {
   })
 
   it.each(['switch', 'close'] as const)('ignores an old save after %s', async action => {
+    stored = account(19, { codex_ticket_harvest_enabled: true, codex_ticket_harvest_models: { 'gpt-6-astra': true, 'gpt-5.6-sol': true } })
     const old = deferred<TicketParticipation>()
     saveParticipation.mockReturnValueOnce(old.promise)
     const wrapper = mountDashboard(stored)
@@ -184,7 +194,7 @@ describe('Ticket participation', () => {
     const reads = getById.mock.calls.length
     old.resolve({ enabled: false, models: {} })
     await flushPromises()
-    expect(values(wrapper)[0]).toBe('true')
+    expect(values(wrapper)[0]).toBe(action === 'switch' ? 'false' : 'true')
     expect(wrapper.emitted('updated')).toHaveLength(updates)
     expect(getById).toHaveBeenCalledTimes(reads)
   })

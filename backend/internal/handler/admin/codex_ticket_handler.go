@@ -304,7 +304,7 @@ func (h *AccountHandler) RefreshCodexFingerprint(c *gin.Context) {
 	}
 	commit, err := h.codexTicketSettings.RefreshModelTraceBank(c.Request.Context())
 	if err != nil {
-		response.ErrorFrom(c, err)
+		codexFingerprintRefreshError(c, err)
 		return
 	}
 	models, err := service.ModelTraceDiagnosticModels()
@@ -313,6 +313,21 @@ func (h *AccountHandler) RefreshCodexFingerprint(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"commit": commit, "models": models})
+}
+
+func codexFingerprintRefreshError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, service.ErrModelTraceFingerprintSourceUnavailable):
+		response.ErrorWithDetails(c, http.StatusServiceUnavailable,
+			"Fingerprint source is unavailable; the current version was kept",
+			"CODEX_FINGERPRINT_SOURCE_UNAVAILABLE", nil)
+	case errors.Is(err, service.ErrModelTraceFingerprintSourceIncompatible):
+		response.ErrorWithDetails(c, http.StatusBadGateway,
+			"Fingerprint source format is not supported by this server; the current version was kept",
+			"CODEX_FINGERPRINT_SOURCE_INCOMPATIBLE", nil)
+	default:
+		response.ErrorFrom(c, err)
+	}
 }
 
 func (h *AccountHandler) GetCodexTicketCadence(c *gin.Context) {

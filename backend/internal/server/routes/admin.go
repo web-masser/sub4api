@@ -48,6 +48,10 @@ func RegisterAdminRoutes(
 		// 账号管理
 		registerAccountRoutes(admin, h, stepUpAuth)
 
+		// 重新授权 + 邮箱管理（2FA 自动授权）
+		registerReauthorizeRoutes(admin, h)
+		registerEmailManagementRoutes(admin, h)
+
 		// 公告管理
 		registerAnnouncementRoutes(admin, h)
 
@@ -431,6 +435,10 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/:id/recover-state", h.Admin.Account.RecoverState)
 		accounts.POST("/:id/refresh", h.Admin.Account.Refresh)
 		accounts.POST("/:id/apply-oauth-credentials", h.Admin.Account.ApplyOAuthCredentials)
+		// 重新授权（OpenAI OAuth 自动授权 + 实时 SSE 授权日志）
+		accounts.POST("/:id/reauthorize", h.Admin.Reauthorize.Reauthorize)
+		accounts.GET("/:id/reauthorize-log", h.Admin.Reauthorize.ReauthorizeLog)
+		accounts.GET("/:id/reauthorize-match", h.Admin.Reauthorize.ReauthorizeMatch)
 		accounts.POST("/:id/set-privacy", h.Admin.Account.SetPrivacy)
 		accounts.POST("/:id/refresh-tier", h.Admin.Account.RefreshTier)
 		accounts.GET("/:id/stats", h.Admin.Account.GetStats)
@@ -446,6 +454,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/temp-unschedulable", h.Admin.Account.GetTempUnschedulable)
 		accounts.DELETE("/:id/temp-unschedulable", h.Admin.Account.ClearTempUnschedulable)
 		accounts.POST("/:id/schedulable", h.Admin.Account.SetSchedulable)
+		accounts.PUT("/:id/auto-reauth", h.Admin.Account.SetAutoReauth)
 		accounts.POST("/models/sync-upstream-preview", h.Admin.Account.SyncUpstreamModelsPreview)
 		accounts.GET("/:id/models", h.Admin.Account.GetAvailableModels)
 		accounts.POST("/:id/models/sync-upstream", h.Admin.Account.SyncUpstreamModels)
@@ -473,6 +482,44 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/exchange-setup-token-code", h.Admin.OAuth.ExchangeSetupTokenCode)
 		accounts.POST("/cookie-auth", h.Admin.OAuth.CookieAuth)
 		accounts.POST("/setup-token-cookie-auth", h.Admin.OAuth.SetupTokenCookieAuth)
+	}
+}
+
+func registerEmailManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	emails := admin.Group("/emails")
+	{
+		emails.GET("", h.Admin.EmailManagement.List)
+		emails.GET("/kyon888/config", h.Admin.EmailManagement.GetKyon888Config)
+		emails.PUT("/kyon888/config", h.Admin.EmailManagement.UpdateKyon888Config)
+		emails.POST("/kyon888/cdk/check", h.Admin.EmailManagement.CheckKyon888CDK)
+		emails.GET("/:id", h.Admin.EmailManagement.Get)
+		emails.POST("/import", h.Admin.EmailManagement.Import)
+		emails.POST("/ac/refresh-all", h.Admin.EmailManagement.RefreshAllAC)
+		emails.POST("/camodel/refresh-all", h.Admin.EmailManagement.RefreshAllCamodel)
+		emails.DELETE("/batches/:batch_id", h.Admin.EmailManagement.DeleteBatch)
+		emails.DELETE("", h.Admin.EmailManagement.Clear)
+		emails.DELETE("/:id", h.Admin.EmailManagement.Delete)
+		emails.POST("/:id/refresh", h.Admin.EmailManagement.Refresh)
+		emails.POST("/:id/reauthorize", h.Admin.Reauthorize.ReauthorizeEmail)
+		emails.POST("/batch-reauthorize", h.Admin.Reauthorize.BatchReauthorizeEmails)
+	}
+}
+
+func registerReauthorizeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	reauth := admin.Group("/reauthorize")
+	{
+		// 取件方式列表（重新授权弹窗用）
+		reauth.GET("/methods", h.Admin.Reauthorize.ListMethods)
+		// 全局重新授权配置
+		reauth.GET("/config", h.Admin.Reauthorize.GetConfig)
+		reauth.PUT("/config", h.Admin.Reauthorize.UpdateConfig)
+		// 取件配置（轮询链顺序 + 时长 + 重复轮数）
+		reauth.GET("/pickup-config", h.Admin.Reauthorize.GetPickupConfig)
+		reauth.PUT("/pickup-config", h.Admin.Reauthorize.UpdatePickupConfig)
+		// 手机管理（号码池 / 使用次数 / 封禁 / 清空 / 配置）
+		reauth.GET("/phones", h.Admin.Reauthorize.PhoneState)
+		reauth.POST("/phones/import", h.Admin.Reauthorize.ImportPhones)
+		reauth.POST("/phones/action", h.Admin.Reauthorize.PhoneAction)
 	}
 }
 

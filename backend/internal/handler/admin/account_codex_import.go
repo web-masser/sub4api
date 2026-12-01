@@ -227,6 +227,10 @@ func (h *AccountHandler) importCodexSessions(ctx context.Context, req CodexSessi
 		}
 		credentials := mergeCodexImportMap(item.Credentials, credentialExtras)
 		extra := mergeCodexImportMap(req.Extra, item.Extra)
+		// Participation choices are server-managed; an imported session or
+		// caller-supplied extra object must not opt a new account into harvesting.
+		delete(extra, "codex_ticket_harvest_enabled")
+		delete(extra, "codex_ticket_harvest_models")
 		for _, warning := range item.WarningTexts {
 			result.Warnings = append(result.Warnings, CodexSessionImportMessage{
 				Index:   entry.Index,

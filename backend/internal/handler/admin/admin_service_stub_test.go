@@ -41,6 +41,8 @@ type stubAdminService struct {
 	updateAccountErr                    error
 	lastUpdateAccountInput              *service.UpdateAccountInput
 	bulkUpdateAccountErr                error
+	lastUpdateAccountExtraID            int64
+	lastUpdateAccountExtra              map[string]any
 	lastBulkUpdateAccountInput          *service.BulkUpdateAccountsInput
 	getAccountResult                    *service.Account
 	updateAccountCalls                  int
@@ -70,6 +72,9 @@ type stubAdminService struct {
 		sortOrder string
 		calls     int
 	}
+	setAccountSchedulableCalls  int
+	lastSetAccountSchedulableID int64
+	lastSchedulableValue        bool
 	lastListProxies struct {
 		protocol  string
 		status    string
@@ -547,6 +552,8 @@ func (s *stubAdminService) UpdateAccount(ctx context.Context, id int64, input *s
 
 func (s *stubAdminService) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
 	s.updateAccountExtraCalls++
+	s.lastUpdateAccountExtraID = id
+	s.lastUpdateAccountExtra = updates
 	return nil
 }
 
@@ -569,6 +576,9 @@ func (s *stubAdminService) SetAccountError(ctx context.Context, id int64, errorM
 }
 
 func (s *stubAdminService) SetAccountSchedulable(ctx context.Context, id int64, schedulable bool) (*service.Account, error) {
+	s.setAccountSchedulableCalls++
+	s.lastSetAccountSchedulableID = id
+	s.lastSchedulableValue = schedulable
 	account := service.Account{ID: id, Name: "account", Status: service.StatusActive, Schedulable: schedulable}
 	return &account, nil
 }

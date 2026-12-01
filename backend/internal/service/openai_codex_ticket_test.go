@@ -21,7 +21,17 @@ func fakeCodexTicketState(length int) string {
 
 func ticketTestAccount(id int64) *Account {
 	return &Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
-		Credentials: map[string]any{"access_token": "tok", "chatgpt_account_id": "acc-1"}}
+		Credentials: map[string]any{"access_token": "tok", "chatgpt_account_id": "acc-1"},
+		Extra: map[string]any{
+			codexTicketAccountEnabledKey: true,
+			codexTicketModelsEnabledKey: map[string]bool{
+				"gpt-5.6-sol":   true,
+				"gpt-6-astra":   true,
+				"gpt-6.1-sol":   true,
+				"gpt-6.2-astra": true,
+				"gpt-6.2-sol":   true,
+			},
+		}}
 }
 
 func ticketTestService(t *testing.T, cfg config.OpenAICodexTicketConfig, upstream HTTPUpstream) *OpenAIGatewayService {
@@ -37,9 +47,13 @@ func verifiedTicket(account *Account, model, state, cookie string) *openAICodexT
 
 func TestCodexTicketLegacyLengthOnlyIsNotReusable(t *testing.T) {
 	account := ticketTestAccount(41)
-	account.Extra = map[string]any{openAICodexTicketExtraKey("gpt-6-astra"): &openAICodexTicket{
-		AccountID: account.ID, Model: "gpt-6-astra", State: fakeCodexTicketState(292), Length: 292, CapturedAt: time.Now(),
-	}}
+	account.Extra = map[string]any{
+		codexTicketAccountEnabledKey: true,
+		codexTicketModelsEnabledKey:  map[string]bool{"gpt-6-astra": true},
+		openAICodexTicketExtraKey("gpt-6-astra"): &openAICodexTicket{
+			AccountID: account.ID, Model: "gpt-6-astra", State: fakeCodexTicketState(292), Length: 292, CapturedAt: time.Now(),
+		},
+	}
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true}, nil)
 	headers := http.Header{}
 	require.ErrorIs(t, svc.applyOpenAICodexTicket(context.Background(), account, "gpt-6-astra", headers), ErrOpenAICodexTicketUnavailable)
@@ -90,7 +104,11 @@ func TestCodexTicketVerifiedOldCaptureDoesNotExpireByTTL(t *testing.T) {
 
 func TestCodexTicketIsolationByRawModel(t *testing.T) {
 	account := ticketTestAccount(41)
-	account.Extra = map[string]any{openAICodexTicketExtraKey("gpt-6-astra"): verifiedTicket(account, "gpt-6-astra", "state-one", "")}
+	account.Extra = map[string]any{
+		codexTicketAccountEnabledKey:             true,
+		codexTicketModelsEnabledKey:              map[string]bool{"gpt-6-astra": true},
+		openAICodexTicketExtraKey("gpt-6-astra"): verifiedTicket(account, "gpt-6-astra", "state-one", ""),
+	}
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true}, nil)
 	oldModelHeaders := http.Header{}
 	require.NoError(t, svc.applyOpenAICodexTicket(context.Background(), account, "gpt-5.5", oldModelHeaders))

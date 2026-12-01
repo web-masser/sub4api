@@ -34,19 +34,20 @@ func CodexTicketHarvestEnabled(account *Account, model string) bool {
 }
 
 // codexTicketParticipationEnabled reads only saved choices, not runtime availability.
+// Participation is deliberately opt-in: missing or malformed settings must never
+// make a newly imported account start harvesting tickets.
 func codexTicketParticipationEnabled(account *Account, model string) bool {
-	if account == nil || account.Extra[codexTicketAccountEnabledKey] == false {
+	if account == nil || account.Extra[codexTicketAccountEnabledKey] != true {
 		return false
 	}
 	model = normalizeOpenAICodexTicketModel(model)
 	switch models := account.Extra[codexTicketModelsEnabledKey].(type) {
 	case map[string]any:
-		return models[model] != false
+		return models[model] == true
 	case map[string]bool:
-		participating, exists := models[model]
-		return !exists || participating
+		return models[model]
 	default:
-		return true
+		return false
 	}
 }
 

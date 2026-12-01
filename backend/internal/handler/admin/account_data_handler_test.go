@@ -297,6 +297,11 @@ func TestImportDataReusesProxyAndSkipsDefaultGroup(t *testing.T) {
 					"platform":    service.PlatformOpenAI,
 					"type":        service.AccountTypeOAuth,
 					"credentials": map[string]any{"token": "x"},
+					"extra": map[string]any{
+						"codex_ticket_harvest_enabled": true,
+						"codex_ticket_harvest_models":  map[string]any{"gpt-6-astra": true},
+						"ordinary":                     "preserved",
+					},
 					"proxy_key":   "socks5|1.2.3.4|1080|u|p",
 					"concurrency": 3,
 					"priority":    50,
@@ -316,6 +321,9 @@ func TestImportDataReusesProxyAndSkipsDefaultGroup(t *testing.T) {
 	require.Len(t, adminSvc.createdProxies, 0)
 	require.Len(t, adminSvc.createdAccounts, 1)
 	require.True(t, adminSvc.createdAccounts[0].SkipDefaultGroupBind)
+	require.NotContains(t, adminSvc.createdAccounts[0].Extra, "codex_ticket_harvest_enabled")
+	require.NotContains(t, adminSvc.createdAccounts[0].Extra, "codex_ticket_harvest_models")
+	require.Equal(t, "preserved", adminSvc.createdAccounts[0].Extra["ordinary"])
 }
 
 func TestExportDataExcludesCodexTicketMaterial(t *testing.T) {

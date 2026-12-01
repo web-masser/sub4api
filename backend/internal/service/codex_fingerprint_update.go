@@ -16,6 +16,11 @@ const modelTraceBankSettingKey = "codex_modeltrace_bank_v1"
 const modelTraceCommitEndpoint = "https://api.github.com/repos/xqy2006/ModelTrace/commits/main"
 const modelTraceRawEndpoint = "https://raw.githubusercontent.com/xqy2006/ModelTrace/"
 
+var (
+	ErrModelTraceFingerprintSourceUnavailable  = errors.New("ModelTrace fingerprint source unavailable")
+	ErrModelTraceFingerprintSourceIncompatible = errors.New("ModelTrace fingerprint source incompatible")
+)
+
 var modelTraceCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var modelTraceUpdateMu sync.Mutex
 
@@ -53,31 +58,34 @@ func (s *SettingService) RefreshModelTraceBank(ctx context.Context) (string, err
 	}
 	modelTraceUpdateMu.Lock()
 	defer modelTraceUpdateMu.Unlock()
-	client := &http.Client{Timeout: 20 * time.Second}
+	return s.refreshModelTraceBank(ctx, modelTraceCommitEndpoint, modelTraceRawEndpoint, &http.Client{Timeout: 20 * time.Second})
+}
+
+func (s *SettingService) refreshModelTraceBank(ctx context.Context, commitEndpoint, rawEndpoint string, client *http.Client) (string, error) {
 	fetch := func(url string) ([]byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: create source request: %w", ErrModelTraceFingerprintSourceUnavailable, err)
 		}
 		req.Header.Set("Accept", "application/vnd.github+json")
 		response, err := client.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: fetch source: %w", ErrModelTraceFingerprintSourceUnavailable, err)
 		}
 		defer func() { _ = response.Body.Close() }()
 		if response.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("fingerprint source HTTP %d", response.StatusCode)
+			return nil, fmt.Errorf("%w: fingerprint source HTTP %d", ErrModelTraceFingerprintSourceUnavailable, response.StatusCode)
 		}
 		data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: read source response: %w", ErrModelTraceFingerprintSourceUnavailable, err)
 		}
 		if len(data) >= 4<<20 {
-			return nil, errors.New("fingerprint source exceeds limit")
+			return nil, fmt.Errorf("%w: fingerprint source exceeds limit", ErrModelTraceFingerprintSourceUnavailable)
 		}
 		return data, nil
 	}
-	metadata, err := fetch(modelTraceCommitEndpoint)
+	metadata, err := fetch(commitEndpoint)
 	if err != nil {
 		return "", err
 	}
@@ -85,22 +93,22 @@ func (s *SettingService) RefreshModelTraceBank(ctx context.Context) (string, err
 		SHA string `json:"sha"`
 	}
 	if err := json.Unmarshal(metadata, &commit); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: decode commit metadata: %w", ErrModelTraceFingerprintSourceIncompatible, err)
 	}
 	if !modelTraceCommitPattern.MatchString(commit.SHA) {
-		return "", errors.New("invalid fingerprint source commit")
+		return "", fmt.Errorf("%w: invalid fingerprint source commit", ErrModelTraceFingerprintSourceIncompatible)
 	}
 	current, err := currentModelTraceBank()
 	if err == nil && current.commit == commit.SHA {
 		return current.commit, nil
 	}
-	data, err := fetch(modelTraceRawEndpoint + commit.SHA + "/data/unified_bank.json")
+	data, err := fetch(rawEndpoint + commit.SHA + "/data/unified_bank.json")
 	if err != nil {
 		return "", err
 	}
 	bank, err := parseModelTraceBank(data)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: parse fingerprint bank: %w", ErrModelTraceFingerprintSourceIncompatible, err)
 	}
 	saved, err := json.Marshal(modelTraceSavedBank{Commit: commit.SHA, Data: data})
 	if err != nil {

@@ -601,7 +601,7 @@ export default {
         codexHardeningTitle: "Codex Settings",
         codexTicketEnabled: "292 ticket harvest",
         codexTicketEnabledDesc:
-          "Ticket harvesting is off by default. Enable it manually when needed. When off, requests use the normal forwarding path. When on, background harvesting follows account and model participation settings and injects saved tickets into requests. Upgrading to 1.1.4 turns this switch off once; subsequent manual choices are preserved.",
+          "This switch only enables the ticket feature; it does not enable any account. New and imported accounts participate in no ticket harvesting by default. Enable an account in its ticket center, then select the models it may harvest. When the global switch is off, requests use the normal forwarding path and saved per-account choices are preserved.",
         codexProbeTemplate: 'Codex ticket and degradation check template',
         codexProbeTemplateReset: 'Restore default',
         codexProbeTemplateDesc: 'Ticket harvesting and degradation checks share this JSONL template. Preserve the message structure, tags and placeholders. Maximum 256 KiB. Save to apply edits or restore the default. Default static instructions are English; random challenges remain Chinese.',

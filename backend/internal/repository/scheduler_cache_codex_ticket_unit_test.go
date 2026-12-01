@@ -92,13 +92,14 @@ func TestSchedulerCacheCodexParticipationDefaultAndUpdates(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, hit)
 	require.Len(t, snapshot, 1)
-	require.Equal(t, true, snapshot[0].Extra["codex_ticket_harvest_enabled"])
+	require.Equal(t, false, snapshot[0].Extra["codex_ticket_harvest_enabled"])
 	require.Equal(t, map[string]any{}, snapshot[0].Extra["codex_ticket_harvest_models"])
-	require.False(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
+	require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
 	require.NotContains(t, account.Extra, "codex_ticket_harvest_enabled", "projection must not mutate source settings")
 
 	for _, enabled := range []bool{false, true} {
 		account.Extra["codex_ticket_harvest_enabled"] = enabled
+		account.Extra["codex_ticket_harvest_models"] = map[string]bool{"gpt-6-astra": true}
 		require.True(t, shouldEnqueueSchedulerOutboxForExtraUpdates(map[string]any{"codex_ticket_harvest_enabled": enabled}))
 		require.NoError(t, cache.SetAccount(ctx, &account))
 		snapshot, hit, err = cache.GetSnapshot(ctx, bucket)
@@ -118,7 +119,11 @@ func TestSchedulerCacheCodexModelParticipationRoundTrip(t *testing.T) {
 		ctx := context.Background()
 		cache := newSchedulerCacheUnit(t)
 		account := service.Account{ID: 993, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
-			Extra: map[string]any{"codex_allow_without_ticket": false, "codex_ticket_harvest_models": models},
+			Extra: map[string]any{
+				"codex_allow_without_ticket":   false,
+				"codex_ticket_harvest_enabled": true,
+				"codex_ticket_harvest_models":  models,
+			},
 		}
 		bucket := service.SchedulerBucket{GroupID: 1, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}
 		token, err := cache.CaptureBucketWriteToken(ctx, bucket)
@@ -131,7 +136,7 @@ func TestSchedulerCacheCodexModelParticipationRoundTrip(t *testing.T) {
 		require.Equal(t, map[string]any{"gpt-6-astra": false, "gpt-5.6-sol": true}, snapshot[0].Extra["codex_ticket_harvest_models"])
 		require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
 		require.False(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-5.6-sol", false))
-		require.False(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "legacy", false))
+		require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "legacy", false))
 
 		account.Extra["codex_ticket_harvest_models"] = map[string]bool{"gpt-6-astra": true, "gpt-5.6-sol": false}
 		require.True(t, shouldEnqueueSchedulerOutboxForExtraUpdates(map[string]any{"codex_ticket_harvest_models": account.Extra["codex_ticket_harvest_models"]}))

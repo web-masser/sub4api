@@ -40,7 +40,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="min-w-0 break-all font-mono text-sm font-semibold text-gray-900 dark:text-white">{{ status.model }}</h3><span class="rounded-md px-2 py-1 text-xs font-medium" :class="statusClass(status)">{{ statusLabel(status) }}</span></div>
                 <div class="mt-4 flex items-center justify-between gap-4">
                   <span class="text-xs text-gray-700 dark:text-dark-200">{{ text.modelParticipation }}</span>
-                  <Toggle :model-value="participation.models[status.model] !== false" :disabled="participationDisabled" :aria-label="text.modelParticipation + ' · ' + status.model" class="disabled:cursor-not-allowed disabled:opacity-50" @update:model-value="saveParticipation($event, status.model)" />
+                  <Toggle :model-value="participation.models[status.model] === true" :disabled="participationDisabled" :aria-label="text.modelParticipation + ' · ' + status.model" class="disabled:cursor-not-allowed disabled:opacity-50" @update:model-value="saveParticipation($event, status.model)" />
                 </div>
                 <p class="mt-2 text-xs text-gray-500 dark:text-dark-400">{{ status.harvest_enabled ? text.harvestActive : text.harvestInactive }}</p>
                 <dl class="mt-4 grid grid-cols-2 gap-x-3 gap-y-3 text-xs">
@@ -49,7 +49,7 @@
                   <div><dt class="text-gray-500 dark:text-dark-400">turn-state</dt><dd class="mt-1 text-gray-800 dark:text-dark-200">{{ status.turn_state_present ? text.present : text.absent }}</dd></div>
                   <div><dt class="text-gray-500 dark:text-dark-400">Cookie</dt><dd class="mt-1 text-gray-800 dark:text-dark-200">{{ status.cookie_present ? text.present : text.absent }}</dd></div>
                 </dl>
-                <button type="button" class="btn btn-secondary mt-4 !px-3 !py-1.5 !text-xs" :disabled="busyModel !== '' || participationDisabled || !participation.enabled || participation.models[status.model] === false || !status.harvest_enabled" @click="harvestModel(status.model)">{{ busyModel === status.model ? text.running : text.manual }}</button>
+                <button type="button" class="btn btn-secondary mt-4 !px-3 !py-1.5 !text-xs" :disabled="busyModel !== '' || participationDisabled || !participation.enabled || participation.models[status.model] !== true || !status.harvest_enabled" @click="harvestModel(status.model)">{{ busyModel === status.model ? text.running : text.manual }}</button>
               </article>
             </div>
           </section>
@@ -121,7 +121,7 @@ import * as tickets from '@/api/admin/codexTickets'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import type { Account } from '@/types'
 
 const props = defineProps<{ show: boolean; account: Account | null }>()
@@ -129,11 +129,11 @@ const emit = defineEmits<{ close: []; updated: [account: Account] }>()
 const { locale } = useI18n()
 const text = computed(() => locale.value.startsWith('zh') ? {
   title: '票据中心', retention: '流水保留 90 天 · 失效凭据仅管理员可查看', refresh: '刷新', close: '关闭',
-  available: '可用票 / 模型', fingerprint: '指纹版本', updateBank: '校验并更新', tabs: '票据中心导航',
+  available: '可用票 / 模型', fingerprint: '指纹版本', updateBank: '校验并更新', fingerprintSourceUnavailable: '指纹源暂时无法访问，当前版本已保留，请稍后重试。', fingerprintSourceIncompatible: '指纹源格式与当前服务版本不兼容，当前版本已保留。', tabs: '票据中心导航',
   current: '当前票据', attempts: '打票流水', invalidations: '票据过期历史',
   noModels: '当前没有需要打票的模型', length: '票据长度', acquired: '获取于', present: '已携带', absent: '未携带',
   accountParticipation: '此账号参与打票', modelParticipation: '此模型参与打票',
-  participationHint: '开关表示保存的参与设置，切换即保存。关闭账号参与后仍可编辑模型选择。关闭账号或单个模型参与时，对应请求跳过无票限制；重新开启后恢复原无票策略。实际打票还受全局开关、账号状态和现有运行条件约束。',
+  participationHint: '账号和模型默认都不参与打票。可以先选好模型，再开启「此账号参与打票」；切换即保存。关闭账号会保留模型选择，不参与的账号或模型不受无票限制。',
   savingParticipation: '正在保存参与设置…', participationSaved: '参与设置已保存', participationRefreshError: '参与设置已保存，但账号详情刷新失败，请点击刷新重试。',
   harvestActive: '运行状态：已允许打票', harvestInactive: '运行状态：当前未允许打票',
   credentialsChanged: 'turn-state 与 __oailb 同时变化', legacyStateChanged: '旧规则：turn-state 变化',
@@ -145,11 +145,11 @@ const text = computed(() => locale.value.startsWith('zh') ? {
   error: '操作失败'
 } : {
   title: 'Ticket center', retention: 'Records retained for 90 days · credentials visible to admins only', refresh: 'Refresh', close: 'Close',
-  available: 'Ready / models', fingerprint: 'Fingerprint version', updateBank: 'Verify & update', tabs: 'Ticket center navigation',
+  available: 'Ready / models', fingerprint: 'Fingerprint version', updateBank: 'Verify & update', fingerprintSourceUnavailable: 'Fingerprint source is temporarily unavailable. The current version was kept; try again later.', fingerprintSourceIncompatible: 'The fingerprint source format is incompatible with this server. The current version was kept.', tabs: 'Ticket center navigation',
   current: 'Current tickets', attempts: 'Ticket attempts', invalidations: 'Ticket expiry history',
   noModels: 'No models currently require tickets', length: 'Ticket length', acquired: 'Acquired', present: 'Present', absent: 'Absent',
   accountParticipation: 'Include this account in ticket harvesting', modelParticipation: 'Include this model in ticket harvesting',
-  participationHint: 'Switches show saved participation settings and save immediately. Model choices remain editable when account participation is off. Disabling account or model participation bypasses missing-ticket restrictions for the affected requests. Re-enabling restores the saved policy. Harvesting also depends on the global switch, account status and existing runtime conditions.',
+  participationHint: 'Accounts and models are off by default. Select models first, then enable this account. Changes save immediately. Turning the account off keeps its model choices. Missing-ticket restrictions do not apply to accounts or models that are off.',
   savingParticipation: 'Saving participation…', participationSaved: 'Participation saved', participationRefreshError: 'Participation was saved, but account details could not be refreshed. Select Refresh to retry.',
   harvestActive: 'Runtime: harvesting allowed', harvestInactive: 'Runtime: harvesting currently disabled',
   credentialsChanged: 'Both turn-state and __oailb changed', legacyStateChanged: 'Legacy rule: turn-state changed',
@@ -181,7 +181,7 @@ const fingerprintCommit = ref('')
 const refreshingBank = ref(false)
 const models = ref<string[]>([])
 const accountDetail = ref<Account | null>(null)
-const participation = ref<tickets.TicketParticipation>({ enabled: true, models: {} })
+const participation = ref<tickets.TicketParticipation>({ enabled: false, models: {} })
 const accountLoaded = ref(false)
 const accountLoading = ref(false)
 const savingParticipation = ref(false)
@@ -285,8 +285,8 @@ async function loadEvents() {
 function savedParticipation(account: Account): tickets.TicketParticipation {
   const raw = account.extra?.codex_ticket_harvest_models
   const models = raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? Object.fromEntries(Object.entries(raw).map(([model, enabled]) => [model, enabled !== false])) : {}
-  return { enabled: account.extra?.codex_ticket_harvest_enabled !== false, models }
+    ? Object.fromEntries(Object.entries(raw).map(([model, enabled]) => [model, enabled === true])) : {}
+  return { enabled: account.extra?.codex_ticket_harvest_enabled === true, models }
 }
 function isCurrentAccount(session: number, id: number) {
   return session === accountSessionSerial && props.show && props.account?.id === id
@@ -353,7 +353,13 @@ async function loadFingerprint(refresh = false) {
     if (!isCurrent()) return
     fingerprintCommit.value = bank.commit
     models.value = bank.models
-  } catch (cause) { if (isCurrent()) error.value = extractApiErrorMessage(cause, text.value.error) }
+  } catch (cause) {
+    if (!isCurrent()) return
+    const code = extractApiErrorCode(cause)
+    error.value = code === 'CODEX_FINGERPRINT_SOURCE_UNAVAILABLE' ? text.value.fingerprintSourceUnavailable
+      : code === 'CODEX_FINGERPRINT_SOURCE_INCOMPATIBLE' ? text.value.fingerprintSourceIncompatible
+        : extractApiErrorMessage(cause, text.value.error)
+  }
   finally { if (isCurrent()) refreshingBank.value = false }
 }
 async function updateFingerprint() {

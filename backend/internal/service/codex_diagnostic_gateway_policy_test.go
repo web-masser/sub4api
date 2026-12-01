@@ -64,7 +64,10 @@ func TestCodexDiagnosticAndNormalRequestsUseSameTicketPolicy(t *testing.T) {
 				account := ticketTestAccount(41)
 				account.Concurrency = 1
 				account.Schedulable = true
-				account.Extra = map[string]any{}
+				account.Extra = map[string]any{
+					codexTicketAccountEnabledKey: test.enabled,
+					codexTicketModelsEnabledKey:  map[string]bool{model: true},
+				}
 				if test.modelDisabled {
 					account.Extra[codexTicketModelsEnabledKey] = map[string]bool{model: false}
 				}
@@ -131,8 +134,16 @@ func TestCodexDiagnosticCannotFailOverToAnotherAccount(t *testing.T) {
 		account.Schedulable = true
 		account.Concurrency = 1
 	}
-	target.Extra = map[string]any{"codex_allow_without_ticket": false}
-	other.Extra = map[string]any{"codex_allow_without_ticket": true}
+	target.Extra = map[string]any{
+		codexTicketAccountEnabledKey: true,
+		codexTicketModelsEnabledKey:  map[string]bool{"gpt-6-astra": true},
+		"codex_allow_without_ticket": false,
+	}
+	other.Extra = map[string]any{
+		codexTicketAccountEnabledKey: true,
+		codexTicketModelsEnabledKey:  map[string]bool{"gpt-6-astra": true},
+		"codex_allow_without_ticket": true,
+	}
 	svc := newOpenAICompactionSchedulerTestService([]Account{*target, *other}, false)
 	svc.cfg.Gateway.OpenAICodexTicket = config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true}
 	selection, _, err := svc.SelectAccountWithScheduler(WithCodexTicketDiagnostic(context.Background(), target.ID), nil, "", "", "gpt-6-astra", nil, OpenAIUpstreamTransportAny, false)

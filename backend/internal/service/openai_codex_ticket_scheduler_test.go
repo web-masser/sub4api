@@ -13,13 +13,21 @@ import (
 func TestCodexTicketSchedulerProjectionIsModelSpecific(t *testing.T) {
 	account := ticketTestAccount(91)
 	ticket := verifiedTicket(account, "gpt-5.6-sol", "private-turn-state", "private=cookie")
-	account.Extra = map[string]any{openAICodexTicketExtraKey(ticket.Model): ticket}
+	account.Extra = map[string]any{
+		codexTicketAccountEnabledKey:            true,
+		codexTicketModelsEnabledKey:             map[string]bool{"gpt-5.6-sol": true, "gpt-6-astra": true},
+		openAICodexTicketExtraKey(ticket.Model): ticket,
+	}
 	ready := OpenAICodexTicketReadyModels(account)
 	require.Equal(t, map[string]bool{"gpt-5.6-sol": true}, ready)
 
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true}, nil)
 	projected := ticketTestAccount(account.ID)
-	projected.Extra = map[string]any{CodexTicketReadyModelsExtraKey: ready}
+	projected.Extra = map[string]any{
+		codexTicketAccountEnabledKey:   true,
+		codexTicketModelsEnabledKey:    map[string]bool{"gpt-5.6-sol": true, "gpt-6-astra": true},
+		CodexTicketReadyModelsExtraKey: ready,
+	}
 	projected.SchedulerTicketProjection = true
 	svc.openaiCodexTickets.Store(openAICodexTicketKey(account.ID, ticket.Model), ticket)
 	require.False(t, svc.openAICodexTicketBlocksAccount(projected, "gpt-5.6-sol"))
@@ -38,15 +46,23 @@ func TestCodexTicketSchedulerProjectionIsModelSpecific(t *testing.T) {
 
 func TestCodexTicketAccountOverrideIsThreeState(t *testing.T) {
 	account := ticketTestAccount(92)
+	account.Extra = map[string]any{
+		codexTicketAccountEnabledKey: true,
+		codexTicketModelsEnabledKey:  map[string]bool{"gpt-6-astra": true},
+	}
 	require.False(t, OpenAICodexAllowsWithoutTicket(account, "gpt-6-astra", false))
 	require.True(t, OpenAICodexAllowsWithoutTicket(account, "gpt-6-astra", true))
-	account.Extra = map[string]any{"codex_allow_without_ticket": true}
+	account.Extra["codex_allow_without_ticket"] = true
 	require.True(t, OpenAICodexAllowsWithoutTicket(account, "gpt-6-astra", false))
 	account.Extra["codex_allow_without_ticket"] = false
 	require.False(t, OpenAICodexAllowsWithoutTicket(account, "gpt-6-astra", true))
 	statuses := OpenAICodexTicketStatuses(account, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true}, time.Now())
 	require.NotEmpty(t, statuses)
-	require.True(t, statuses[0].Blocked)
+	for _, status := range statuses {
+		if status.Model == "gpt-6-astra" {
+			require.True(t, status.Blocked)
+		}
+	}
 	statuses = OpenAICodexTicketStatuses(account, config.OpenAICodexTicketConfig{Enabled: false, FailClosed: true}, time.Now())
 	require.False(t, statuses[0].Blocked)
 }

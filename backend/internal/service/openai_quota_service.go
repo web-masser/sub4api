@@ -140,6 +140,7 @@ type OpenAIQuotaService struct {
 	referralClient       OpenAIReferralClient
 	agentIdentityTaskMu  sync.Mutex
 	agentIdentityWS      agentIdentityWSConnectionInvalidator
+	autoReauth           AutoReauthTrigger
 }
 
 // NewOpenAIQuotaService constructs a quota service. token provider is required —
@@ -159,6 +160,46 @@ func NewOpenAIQuotaService(
 		privacyClientFactory: privacyClientFactory,
 		referralClient:       referralClient,
 	}
+}
+
+// SetAutoReauthService 将 OpenAI 401 自动授权触发实现注入 OpenAIQuotaService，
+// 使管理端 OpenAI 账额用量探测命中 401 时同样触发自动授权。
+func (s *OpenAIQuotaService) SetAutoReauthService(t AutoReauthTrigger) {
+	if s != nil {
+		s.autoReauth = t
+	}
+}
+
+// triggerAutoReauthOn401 在 OpenAI OAuth 账号用量探测收到上游 401 时触发自动授权。
+func (s *OpenAIQuotaService) triggerAutoReauthOn401(ctx context.Context, account *Account) bool {
+	if s == nil || s.autoReauth == nil || account == nil {
+		return false
+	}
+	if account.Platform != PlatformOpenAI || !account.IsOAuth() {
+		return false
+	}
+	if !autoReauthEnabled(account) {
+		return false
+	}
+	return beginOAuth401AutoReauth(ctx, s.accountRepo, nil, account, s.autoReauth, nil)
+}
+
+// credentialAccountForTrigger 解析 OpenAI 用量探测账号的凭据 owner：影子账号
+// 解析到母账号（与 401 触发点语义一致），否则返回自身。
+func (s *OpenAIQuotaService) credentialAccountForTrigger(ctx context.Context, accountID int64) *Account {
+	if s == nil || s.accountRepo == nil {
+		return nil
+	}
+	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil || account == nil {
+		return nil
+	}
+	if account.IsShadow() {
+		if resolved, rerr := resolveCredentialAccount(ctx, s.accountRepo, account); rerr == nil && resolved != nil {
+			return resolved
+		}
+	}
+	return account
 }
 
 // QueryUsage fetches the latest rate-limit/usage snapshot for the given OpenAI
@@ -207,6 +248,11 @@ func (s *OpenAIQuotaService) QueryUsage(ctx context.Context, accountID int64) (*
 				return nil, infraerrors.Newf(mapUpstreamStatus(status), "OPENAI_QUOTA_UPSTREAM_ERROR", "upstream returned %d", status)
 			}
 			body := truncate(s.redactQuotaErrorBody(ctx, accountID, resp.String()), 240)
+			if status == http.StatusUnauthorized {
+				if acc := s.credentialAccountForTrigger(ctx, accountID); acc != nil {
+					s.triggerAutoReauthOn401(ctx, acc)
+				}
+			}
 			slog.Warn("openai_quota_query_failed", "account_id", accountID, "status", status, "body", body)
 			return nil, infraerrors.Newf(mapUpstreamStatus(status), "OPENAI_QUOTA_UPSTREAM_ERROR", "upstream returned %d: %s", status, body)
 		}
@@ -438,6 +484,11 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 				return nil, infraerrors.Newf(mapUpstreamStatus(status), "OPENAI_QUOTA_RESET_UPSTREAM_ERROR", "upstream returned %d", status)
 			}
 			body := truncate(s.redactQuotaErrorBody(callCtx, accountID, resp.String()), 240)
+			if status == http.StatusUnauthorized {
+				if acc := s.credentialAccountForTrigger(callCtx, accountID); acc != nil {
+					s.triggerAutoReauthOn401(callCtx, acc)
+				}
+			}
 			slog.Warn("openai_quota_reset_failed", "account_id", accountID, "status", status, "body", body)
 			return nil, infraerrors.Newf(mapUpstreamStatus(status), "OPENAI_QUOTA_RESET_UPSTREAM_ERROR", "upstream returned %d: %s", status, body)
 		}

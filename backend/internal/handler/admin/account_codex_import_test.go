@@ -498,6 +498,33 @@ func TestImportCodexSessionsSameUserDifferentWorkspacesCreatesSeparateAccounts(t
 	}
 }
 
+func TestImportCodexSessionCannotEnableTicketParticipation(t *testing.T) {
+	svc := newCodexImportMemoryAdminService(nil)
+	handler := NewAccountHandler(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	req := CodexSessionImportRequest{
+		SkipDefaultGroupBind: boolPtr(true),
+		Extra: map[string]any{
+			"codex_ticket_harvest_enabled": true,
+			"codex_ticket_harvest_models":  map[string]any{"gpt-6-astra": true},
+		},
+	}
+	result, err := handler.importCodexSessions(context.Background(), req, []codexImportEntry{
+		{Index: 1, Value: buildCodexRefreshImportValue(t, "workspace-1", "user-1", "refresh-1")},
+	})
+	if err != nil {
+		t.Fatalf("importCodexSessions error = %v", err)
+	}
+	if result.Created != 1 || len(svc.createdAccounts) != 1 {
+		t.Fatalf("result = %+v, created accounts = %d", result, len(svc.createdAccounts))
+	}
+	if _, exists := svc.createdAccounts[0].Extra["codex_ticket_harvest_enabled"]; exists {
+		t.Fatal("import payload must not enable account ticket participation")
+	}
+	if _, exists := svc.createdAccounts[0].Extra["codex_ticket_harvest_models"]; exists {
+		t.Fatal("import payload must not enable model ticket participation")
+	}
+}
+
 func TestCodexImportIdentityKeySeparatesDelimiterValues(t *testing.T) {
 	left := buildCodexImportIdentityKeys("ab:c", "shared-user", "", "", "refresh")
 	right := buildCodexImportIdentityKeys("ab", "c:shared-user", "", "", "refresh")

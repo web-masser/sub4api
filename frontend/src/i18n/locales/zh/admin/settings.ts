@@ -594,7 +594,7 @@ export default {
         codexHardeningTitle: 'Codex 设置',
         codexTicketEnabled: '292 打票',
         codexTicketEnabledDesc:
-          '打票默认关闭，需要时手动开启。关闭后按原链路转发；开启后按账号和模型参与设置后台打票，并在业务请求中注入票据。升级到 1.1.4 时会一次性关闭此开关；之后手动开启的选择会保留。',
+          '此开关只控制打票功能，不会自动启用任何账号。新建或导入账号默认不参与打票；请在账号的票据中心开启账号参与，并选择要打票的模型。关闭总开关后按原链路转发，已保存的选择会保留。',
         codexProbeTemplate: 'Codex 打票与降智检测模板',
         codexProbeTemplateReset: '恢复默认',
         codexProbeTemplateDesc: '打票和降智检测共用此 JSONL 模板。保留消息结构、标签和占位符，最大 256 KiB；恢复默认后点击保存生效。默认固定文案为英文，动态随机挑战仍为中文。',

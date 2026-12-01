@@ -696,7 +696,7 @@ func (s *OpenAIGatewayService) refreshOpenAICodexTickets(ctx context.Context) {
 	probed := 0
 	for i := range accounts {
 		account := accounts[i]
-		if !isOpenAICodexTicketAccount(&account) || account.Status != StatusActive || account.Extra[codexTicketAccountEnabledKey] == false {
+		if !isOpenAICodexTicketAccount(&account) || account.Status != StatusActive || account.Extra[codexTicketAccountEnabledKey] != true {
 			continue
 		}
 		if openAICodexTicketQuota(&account, now).paused {
@@ -766,23 +766,50 @@ func IsOpenAICodexTicketExtraKey(key string) bool {
 	return strings.HasPrefix(key, openAICodexTicketExtraKeyPrefix)
 }
 
-// MergeOpenAICodexTicketExtra preserves only persisted tickets, never summaries or
-// blobs supplied by an account edit. The repository repeats this under the row
-// lock so a concurrent harvest cannot be overwritten by a stale admin snapshot.
+// General account edits/imports do not own participation (the ticket center does).
+// Keep these settings visible in the admin DTO, unlike private ticket material.
+func isManagedCodexTicketExtraKey(key string) bool {
+	return key == codexTicketAccountEnabledKey || key == codexTicketModelsEnabledKey || IsOpenAICodexTicketExtraKey(key)
+}
+
+// MergeOpenAICodexTicketExtra takes tickets and participation only from the stored
+// account. The repository repeats this under the row lock so stale edits cannot
+// re-enable harvesting or overwrite a newer selection or ticket.
 func MergeOpenAICodexTicketExtra(extra, current map[string]any) map[string]any {
+	result := maps.Clone(extra)
+	for key := range result {
+		if isManagedCodexTicketExtraKey(key) {
+			delete(result, key)
+		}
+	}
+	for key, value := range current {
+		if isManagedCodexTicketExtraKey(key) {
+			if result == nil {
+				result = make(map[string]any)
+			}
+			result[key] = value
+		}
+	}
+	return result
+}
+
+// normalizeCodexTicketParticipationForCreate removes persisted ticket blobs and
+// forces every newly created OpenAI OAuth-like account to start with harvesting
+// disabled. Participation is enabled only through the dedicated ticket-center
+// endpoint after the account has been created.
+func normalizeCodexTicketParticipationForCreate(platform, accountType string, extra map[string]any) map[string]any {
 	result := maps.Clone(extra)
 	for key := range result {
 		if IsOpenAICodexTicketExtraKey(key) {
 			delete(result, key)
 		}
 	}
-	for key, value := range current {
-		if IsOpenAICodexTicketExtraKey(key) {
-			if result == nil {
-				result = make(map[string]any)
-			}
-			result[key] = value
+	if platform == PlatformOpenAI && (accountType == AccountTypeOAuth || accountType == AccountTypeSetupToken) {
+		if result == nil {
+			result = make(map[string]any, 2)
 		}
+		result[codexTicketAccountEnabledKey] = false
+		result[codexTicketModelsEnabledKey] = map[string]any{}
 	}
 	return result
 }

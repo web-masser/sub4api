@@ -31,6 +31,7 @@ type RateLimitService struct {
 	settingService        *SettingService
 	tokenCacheInvalidator TokenCacheInvalidator
 	runtimeBlocker        AccountRuntimeBlocker
+	autoReauth            AutoReauthTrigger
 	// ollamaCloudUsageProbe is the optional Ollama Cloud usage probe scheduler
 	// injected via SetOllamaCloudUsageProbeScheduler. See
 	// ratelimit_service_ollama_429.go for how real-Ollama 429s schedule an async
@@ -459,9 +460,32 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		if resolved, rerr := resolveCredentialAccount(ctx, s.accountRepo, account); rerr == nil && resolved != nil {
 			authAccount = resolved
 		}
+		// Serialize OpenAI OAuth 401 state changes with reauthorization's token
+		// commit. This prevents an old request from writing a quarantine after a
+		// newer token has already been saved.
+		unlockOAuth401 := func() {}
+		if authAccount.Platform == PlatformOpenAI && authAccount.IsOAuth() {
+			unlockOAuth401 = AcquireOAuth401StateLock(authAccount.ID)
+			defer unlockOAuth401()
+			if s.autoReauth != nil && autoReauthEnabled(authAccount) &&
+				oauth401CredentialsChanged(ctx, s.accountRepo, authAccount) {
+				slog.Info("oauth_401_stale_response_ignored", "account_id", authAccount.ID)
+				return false
+			}
+		}
+		// An enabled OpenAI OAuth auto-reauth flow can recover even a revoked
+		// access token by completing a fresh authorization. Let that account
+		// follow the same quarantine-first path below; retain the permanent
+		// error behavior when automatic reauthorization is unavailable.
+		openAIAutoReauthReady := authAccount.Platform == PlatformOpenAI &&
+			authAccount.IsOAuth() &&
+			s.autoReauth != nil &&
+			autoReauthEnabled(authAccount)
+
 		// OpenAI: token_invalidated / token_revoked 表示 token 被永久作废（非过期），直接标记 error
 		openai401Code := extractUpstreamErrorCode(responseBody)
-		if authAccount.Platform == PlatformOpenAI && (openai401Code == "token_invalidated" || openai401Code == "token_revoked") {
+		if !openAIAutoReauthReady && authAccount.Platform == PlatformOpenAI &&
+			(openai401Code == "token_invalidated" || openai401Code == "token_revoked") {
 			msg := "Token revoked (401): account authentication permanently revoked"
 			if upstreamMsg != "" {
 				msg = "Token revoked (401): " + upstreamMsg
@@ -471,7 +495,8 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			break
 		}
 		// OpenAI: {"detail":"Unauthorized"} 表示 token 完全无效（非标准 OpenAI 错误格式），直接标记 error
-		if authAccount.Platform == PlatformOpenAI && gjson.GetBytes(responseBody, "detail").String() == "Unauthorized" {
+		if !openAIAutoReauthReady && authAccount.Platform == PlatformOpenAI &&
+			gjson.GetBytes(responseBody, "detail").String() == "Unauthorized" {
 			msg := "Unauthorized (401): account authentication failed permanently"
 			if upstreamMsg != "" {
 				msg = "Unauthorized (401): " + upstreamMsg
@@ -482,15 +507,14 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		}
 		// OAuth 账号在 401 错误时临时不可调度（给 token 刷新窗口）；非 OAuth 账号保持原有 SetError 行为。
 		if authAccount.Type == AccountTypeOAuth {
-			// 1. 失效缓存
-			if s.tokenCacheInvalidator != nil {
-				if err := s.tokenCacheInvalidator.InvalidateToken(ctx, authAccount); err != nil {
-					slog.Warn("oauth_401_invalidate_cache_failed", "account_id", authAccount.ID, "error", err)
-				}
-			}
 			// 缺少 refresh_token 的 OAuth 账号无法在冷却期内自愈（后台刷新服务也会跳过），
 			// 直接走 SetError 永久禁用，避免冷却结束后再被选中产生一发无意义的 502。
-			if strings.TrimSpace(authAccount.GetCredential("refresh_token")) == "" {
+			if strings.TrimSpace(authAccount.GetCredential("refresh_token")) == "" && !openAIAutoReauthReady {
+				if s.tokenCacheInvalidator != nil {
+					if err := s.tokenCacheInvalidator.InvalidateToken(ctx, authAccount); err != nil {
+						slog.Warn("oauth_401_invalidate_cache_failed", "account_id", authAccount.ID, "error", err)
+					}
+				}
 				msg := "Authentication failed (401): refresh_token missing, cannot recover"
 				if upstreamMsg != "" {
 					msg = "OAuth 401 (no refresh_token): " + upstreamMsg
@@ -498,6 +522,40 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 				s.handleAuthError(ctx, authAccount, msg)
 				shouldDisable = true
 				break
+			}
+			// 自动授权路径先持久化 schedulable=false，再进入授权队列。这样
+			// 并发槽位已满时，排队账号也不会重新进入调度池。
+			msg := "Authentication failed (401): invalid or expired credentials"
+			if upstreamMsg != "" {
+				msg = "OAuth 401: " + upstreamMsg
+			}
+			if openAIAutoReauthReady {
+				started := beginOAuth401AutoReauthLocked(
+					ctx,
+					s.accountRepo,
+					s.runtimeBlocker,
+					authAccount,
+					s.autoReauth,
+					func() {
+						if s.tokenCacheInvalidator != nil {
+							if err := s.tokenCacheInvalidator.InvalidateToken(ctx, authAccount); err != nil {
+								slog.Warn("oauth_401_invalidate_cache_failed", "account_id", authAccount.ID, "error", err)
+							}
+						}
+					},
+				)
+				if started {
+					shouldDisable = true
+					break
+				}
+			}
+
+			// 普通 OAuth 刷新路径：失效缓存并写入短暂冷却，保持 status=active
+			// 让后台 token refresh worker 能在冷却后接管恢复。
+			if s.tokenCacheInvalidator != nil {
+				if err := s.tokenCacheInvalidator.InvalidateToken(ctx, authAccount); err != nil {
+					slog.Warn("oauth_401_invalidate_cache_failed", "account_id", authAccount.ID, "error", err)
+				}
 			}
 			// 2. 临时不可调度，替代 SetError（保持 status=active 让刷新服务能拾取）
 			// 注意：此处不再写回 account.Credentials/expires_at。
@@ -508,10 +566,6 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			// tryRecoverFromRefreshRace 重读 DB 发现 currentRT == usedRT 也救不回来，账号被错误 disable。
 			// 这里仅依赖 InvalidateToken + SetTempUnschedulable 让账号在冷却期内不被调度，
 			// 冷却结束后由 token_provider 的 NeedsRefresh / token_refresh_service 走带分布式锁的正路刷新。
-			msg := "Authentication failed (401): invalid or expired credentials"
-			if upstreamMsg != "" {
-				msg = "OAuth 401: " + upstreamMsg
-			}
 			if authAccount.Platform == PlatformAntigravity {
 				extraUpdates := antigravityForceTokenRefreshExtra("401_invalid")
 				if err := s.accountRepo.UpdateExtra(ctx, authAccount.ID, extraUpdates); err != nil {

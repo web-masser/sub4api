@@ -1,12 +1,27 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+type modelTraceUpdateRepoStub struct {
+	SettingRepository
+	setCalls int
+}
+
+func (r *modelTraceUpdateRepoStub) Set(context.Context, string, string) error {
+	r.setCalls++
+	return nil
+}
 
 func TestModelTraceGPTReferenceParity(t *testing.T) {
 	raw, err := os.ReadFile("testdata/modeltrace_gpt_reference.json")
@@ -40,6 +55,59 @@ func TestModelTraceRejectsTruncatedChallenge(t *testing.T) {
 func TestModelTraceBankRejectsInvalidData(t *testing.T) {
 	_, err := parseModelTraceBank([]byte(`{"schema":"robust-number-fingerprint-bank","models":[{"id":"gpt-1"}]}`))
 	require.Error(t, err)
+}
+
+func TestRefreshModelTraceBankKeepsCurrentBankWhenSourceFails(t *testing.T) {
+	previous := modelTraceActive.Load()
+	t.Cleanup(func() { modelTraceActive.Store(previous) })
+
+	fallback, err := modelTraceFallback()
+	require.NoError(t, err)
+	modelTraceActive.Store(&modelTraceVersion{bank: fallback, commit: modelTraceFallbackCommit})
+
+	const latestCommit = "09a0ae5009d943aa6cb5dd3c914b83b7e70826ac"
+	tests := []struct {
+		name       string
+		rawBody    string
+		statusCode int
+		wantErr    error
+	}{
+		{
+			name:       "unsupported upstream schema",
+			rawBody:    `{"schema":"absolute-dominance-v6-bank","models":[]}`,
+			statusCode: http.StatusOK,
+			wantErr:    ErrModelTraceFingerprintSourceIncompatible,
+		},
+		{
+			name:       "source unavailable",
+			statusCode: http.StatusServiceUnavailable,
+			wantErr:    ErrModelTraceFingerprintSourceUnavailable,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			repo := &modelTraceUpdateRepoStub{}
+			settings := NewSettingService(repo, nil)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/commits/main":
+					_, _ = fmt.Fprintf(w, `{"sha":%q}`, latestCommit)
+				case "/raw/" + latestCommit + "/data/unified_bank.json":
+					w.WriteHeader(test.statusCode)
+					_, _ = io.WriteString(w, test.rawBody)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			_, err := settings.refreshModelTraceBank(context.Background(), server.URL+"/commits/main", server.URL+"/raw/", server.Client())
+			require.ErrorIs(t, err, test.wantErr)
+			require.Equal(t, modelTraceFallbackCommit, ModelTraceBankCommit())
+			require.Zero(t, repo.setCalls)
+		})
+	}
 }
 
 func TestModelTraceSharedFingerprintRequiresAvailableGPTReference(t *testing.T) {

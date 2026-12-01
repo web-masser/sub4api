@@ -599,6 +599,23 @@ export async function setSchedulable(id: number, schedulable: boolean): Promise<
 }
 
 /**
+ * Toggle an OpenAI OAuth account's 401 auto-reauth switch.
+ * @param id - Account ID
+ * @param enabled - Whether OpenAI OAuth 401 should trigger the reauthorize flow automatically
+ */
+export interface SetAutoReauthResult {
+  auto_reauth_enabled: boolean
+  auto_reauth_status: string
+}
+
+export async function setAutoReauth(id: number, enabled: boolean): Promise<SetAutoReauthResult> {
+  const { data } = await apiClient.put<SetAutoReauthResult>(`/admin/accounts/${id}/auto-reauth`, {
+    enabled
+  })
+  return data
+}
+
+/**
  * Get available models for an account
  * @param id - Account ID
  * @returns List of available models for this account
@@ -1210,6 +1227,7 @@ export const accountsAPI = {
   deleteOllamaCloudUsageSession,
   setOllamaCloudUsageAutoRefresh,
   refreshOllamaCloudUsage,
+  setAutoReauth,
   getOpenCodeGoUsageSettings,
   updateOpenCodeGoUsageSettings,
   getOpenCodeGoUsage,

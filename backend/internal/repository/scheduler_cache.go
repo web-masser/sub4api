@@ -1411,8 +1411,9 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 			extra = make(map[string]any)
 		}
 		extra[service.CodexTicketReadyModelsExtraKey] = service.OpenAICodexTicketReadyModels(&account)
-		// Materialize the default so readers can distinguish old projections from accounts with default participation.
-		extra["codex_ticket_harvest_enabled"] = account.Extra["codex_ticket_harvest_enabled"] != false
+		// Materialize the explicit opt-in state so readers can distinguish old
+		// projections from accounts with the safe default (participation off).
+		extra["codex_ticket_harvest_enabled"] = account.Extra["codex_ticket_harvest_enabled"] == true
 		extra["codex_ticket_harvest_models"] = filterSchedulerCodexTicketModels(account.Extra["codex_ticket_harvest_models"])
 	}
 	return service.Account{

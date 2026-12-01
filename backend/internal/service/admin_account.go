@@ -422,7 +422,7 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		input.Credentials = creds
 	}
 
-	accountExtra = MergeOpenAICodexTicketExtra(accountExtra, nil)
+	accountExtra = normalizeCodexTicketParticipationForCreate(input.Platform, input.Type, accountExtra)
 	delete(accountExtra, OpenAIBPSCredentialStateExtraKey)
 	// Probe/session state is system-managed. New accounts always start with automatic refresh disabled.
 	delete(accountExtra, UpstreamBillingProbeEnabledExtraKey)

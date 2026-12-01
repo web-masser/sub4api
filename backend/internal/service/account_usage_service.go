@@ -333,12 +333,60 @@ type AccountUsageService struct {
 	cache                   *UsageCache
 	identityCache           IdentityCache
 	tlsFPProfileService     *TLSFingerprintProfileService
+	autoReauth              AutoReauthTrigger
 	agentIdentityTaskMu     sync.Mutex
 	agentIdentityWS         agentIdentityWSConnectionInvalidator
 }
 
 // NewAccountUsageService 创建AccountUsageService实例
 func NewAccountUsageService(
+	accountRepo AccountRepository,
+	usageLogRepo UsageLogRepository,
+	usageFetcher ClaudeUsageFetcher,
+	geminiQuotaService *GeminiQuotaService,
+	antigravityQuotaFetcher *AntigravityQuotaFetcher,
+	grokQuotaFetcher *GrokQuotaFetcher,
+	grokQuotaService *GrokQuotaService,
+	openAIQuotaService *OpenAIQuotaService,
+	cache *UsageCache,
+	identityCache IdentityCache,
+	tlsFPProfileService *TLSFingerprintProfileService,
+) *AccountUsageService {
+	return newAccountUsageService(
+		accountRepo,
+		usageLogRepo,
+		usageFetcher,
+		geminiQuotaService,
+		antigravityQuotaFetcher,
+		grokQuotaFetcher,
+		grokQuotaService,
+		openAIQuotaService,
+		cache,
+		identityCache,
+		tlsFPProfileService,
+	)
+}
+
+func (s *AccountUsageService) SetAutoReauthService(t AutoReauthTrigger) {
+	if s != nil {
+		s.autoReauth = t
+	}
+}
+
+func (s *AccountUsageService) triggerAutoReauthOn401(ctx context.Context, account *Account) bool {
+	if s == nil || s.autoReauth == nil || account == nil {
+		return false
+	}
+	if account.Platform != PlatformOpenAI || !account.IsOAuth() {
+		return false
+	}
+	if !autoReauthEnabled(account) {
+		return false
+	}
+	return beginOAuth401AutoReauth(ctx, s.accountRepo, nil, account, s.autoReauth, nil)
+}
+
+func newAccountUsageService(
 	accountRepo AccountRepository,
 	usageLogRepo UsageLogRepository,
 	usageFetcher ClaudeUsageFetcher,
@@ -987,6 +1035,18 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 		return nil, fmt.Errorf("openai codex probe request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	// OpenAI OAuth 账号用量探测命中 401（token 失效）→ 触发自动授权，与网关
+	// 真实流量 401 触发点共用同一入口，保证用量配额探测这类后台路径也不漏。
+	if resp.StatusCode == http.StatusUnauthorized && account != nil {
+		authAccount := account
+		if account.IsShadow() && s.accountRepo != nil {
+			if resolved, rerr := resolveCredentialAccount(ctx, s.accountRepo, account); rerr == nil && resolved != nil {
+				authAccount = resolved
+			}
+		}
+		s.triggerAutoReauthOn401(ctx, authAccount)
+	}
 
 	updates, err := extractOpenAICodexProbeUpdates(resp)
 	if err != nil {

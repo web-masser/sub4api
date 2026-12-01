@@ -161,11 +161,26 @@ type AccountTestService struct {
 	// grokWSDialer is optional; realtime account tests use the default OpenAI-style
 	// WS dialer when nil (supports proxy + coder/websocket handshake).
 	grokWSDialer openAIWSClientDialer
+
+	// autoReauth is the OpenAI 401 auto-reauthorize trigger. When an admin
+	// connectivity test observes a 401 from an OpenAI OAuth account, the test
+	// path must start the same auto-reauthorize flow as real traffic (which
+	// lives in RateLimitService) so a manual "test model" click surfaces the
+	// same feedback. Injected via SetAutoReauthService from the handler layer.
+	autoReauth AutoReauthTrigger
 }
 
 func (s *AccountTestService) SetSettingService(settingService *SettingService) {
 	if s != nil {
 		s.settingService = settingService
+	}
+}
+
+// SetAutoReauthService injects the OpenAI 401 auto-reauthorize trigger so the
+// admin connectivity test can surface it on a 401 (same flow as real traffic).
+func (s *AccountTestService) SetAutoReauthService(t AutoReauthTrigger) {
+	if s != nil {
+		s.autoReauth = t
 	}
 }
 
@@ -985,8 +1000,14 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
-		// 401 Unauthorized: 标记账号为永久错误
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		// 401: 管理连接测试命中 OpenAI OAuth 账号时，先把账号移出调度池，
+		// 再进入与真实流量相同的自动授权队列。
+		autoReauthStarted := false
+		if resp.StatusCode == http.StatusUnauthorized {
+			autoReauthStarted = s.triggerAutoReauthOn401(ctx, credentialAccount)
+		}
+		// 没有可恢复的 OAuth 自动授权路径时保持原有永久错误行为。
+		if resp.StatusCode == http.StatusUnauthorized && !autoReauthStarted && s.accountRepo != nil {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2177,7 +2198,11 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		autoReauthStarted := false
+		if resp.StatusCode == http.StatusUnauthorized {
+			autoReauthStarted = s.triggerAutoReauthOn401(ctx, account)
+		}
+		if resp.StatusCode == http.StatusUnauthorized && !autoReauthStarted && s.accountRepo != nil {
 			errMsg := fmt.Sprintf("Chat Completions authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2338,7 +2363,11 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		autoReauthStarted := false
+		if resp.StatusCode == http.StatusUnauthorized {
+			autoReauthStarted = s.triggerAutoReauthOn401(ctx, credentialAccount)
+		}
+		if resp.StatusCode == http.StatusUnauthorized && !autoReauthStarted && s.accountRepo != nil {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2352,6 +2381,24 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	s.sendEvent(c, TestEvent{Type: "content", Text: "Compact probe succeeded (native remote compaction v2)"})
 	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 	return nil
+}
+
+// triggerAutoReauthOn401 starts the OpenAI 401 auto-reauthorize flow when an
+// admin connectivity test observes a 401 from an OpenAI OAuth account. It
+// mirrors RateLimitService's real-traffic 401 hook (same trigger, same guard:
+// openai + oauth + enabled + wired). No-op otherwise, so API-key accounts and
+// other platforms keep their existing test behavior.
+func (s *AccountTestService) triggerAutoReauthOn401(ctx context.Context, account *Account) bool {
+	if account == nil {
+		return false
+	}
+	if account.Platform != PlatformOpenAI || !account.IsOAuth() {
+		return false
+	}
+	if s.autoReauth == nil || !autoReauthEnabled(account) {
+		return false
+	}
+	return beginOAuth401AutoReauth(ctx, s.accountRepo, nil, account, s.autoReauth, nil)
 }
 
 func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, account *Account, headers http.Header, body []byte) {
@@ -3237,6 +3284,9 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 		body = redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, body)
+		if resp.StatusCode == http.StatusUnauthorized {
+			s.triggerAutoReauthOn401(ctx, credentialAccount)
+		}
 		message := strings.TrimSpace(extractUpstreamErrorMessage(body))
 		if message == "" {
 			message = fmt.Sprintf("Image upstream returned %d", resp.StatusCode)

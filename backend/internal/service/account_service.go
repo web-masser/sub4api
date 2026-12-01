@@ -237,6 +237,8 @@ func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (
 		}
 	}
 
+	extra := normalizeCodexTicketParticipationForCreate(req.Platform, req.Type,
+		prepareCodexFingerprintExtraForCreate(req.Platform, req.Type, req.Extra))
 	// 创建账号
 	account := &Account{
 		Name:        req.Name,
@@ -244,7 +246,7 @@ func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (
 		Platform:    req.Platform,
 		Type:        req.Type,
 		Credentials: SanitizeStoredCredentials(req.Platform, req.Credentials),
-		Extra:       prepareCodexFingerprintExtraForCreate(req.Platform, req.Type, req.Extra),
+		Extra:       extra,
 		ProxyID:     req.ProxyID,
 		Concurrency: req.Concurrency,
 		Priority:    req.Priority,
