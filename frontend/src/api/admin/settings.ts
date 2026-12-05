@@ -656,6 +656,7 @@ export interface SystemSettings {
   claude_code_client_version_synced: string;
   claude_code_version_auto_sync_enabled: boolean;
   openai_codex_ticket_enabled: boolean;
+  openai_codex_ticket_history_available?: boolean;
   openai_codex_ticket_allow_without_ticket: boolean;
   openai_codex_ticket_prompt_template: string;
   openai_codex_ticket_prompt_template_default: string;
@@ -1580,7 +1581,7 @@ export async function updateBetaPolicySettings(
 // --- Web Search Emulation Config ---
 
 export interface WebSearchProviderConfig {
-  type: "brave" | "tavily";
+  type: "brave" | "tavily" | "exa";
   api_key: string;
   api_key_configured: boolean;
   quota_limit: number | null;

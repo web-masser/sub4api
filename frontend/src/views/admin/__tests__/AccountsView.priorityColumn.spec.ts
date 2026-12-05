@@ -3,11 +3,12 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 import AccountsView from '../AccountsView.vue'
 
-const { listAccounts, listWithEtag, getSettings, getById } = vi.hoisted(() => ({
+const { listAccounts, listWithEtag, getSettings, getById, refreshCredentials } = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
   getSettings: vi.fn(),
-  getById: vi.fn()
+  getById: vi.fn(),
+  refreshCredentials: vi.fn()
 }))
 
 vi.mock('@/api/admin', () => ({
@@ -17,6 +18,7 @@ vi.mock('@/api/admin', () => ({
       list: listAccounts,
       listWithEtag,
       getById,
+      refreshCredentials,
       getBatchTodayStats: vi.fn(async () => ({ stats: {} })),
       getUpstreamBillingProbeSettings: vi.fn(async () => ({ enabled: true, interval_minutes: 30 })),
       delete: vi.fn(),
@@ -24,13 +26,13 @@ vi.mock('@/api/admin', () => ({
       batchRefresh: vi.fn(),
       toggleSchedulable: vi.fn()
     },
-    proxies: { getAll: vi.fn(async () => []) },
-    groups: { getAll: vi.fn(async () => []) }
+    proxies: { getAllWithCount: async () => [] },
+    groups: { getAll: async () => [] }
   }
 }))
 
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showInfo: vi.fn() })
+  useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showInfo: vi.fn(), showWarning: vi.fn() })
 }))
 
 vi.mock('@/stores/auth', () => ({
@@ -80,7 +82,6 @@ function mountView() {
         ConfirmDialog: true,
         AccountActionMenu: true,
         CodexTicketDashboard: true,
-        CodexDiagnosticModal: true,
         ImportDataModal: true,
         ReAuthAccountModal: true,
         AccountTestModal: true,
@@ -219,7 +220,7 @@ describe('admin AccountsView ticket column', () => {
     const wrapper = mountView()
     await flushPromises()
     expect(wrapper.get('[data-column="codex_ticket"]').text()).toBe('fixed')
-    expect(wrapper.get('button[aria-label="admin.accounts.openai.codexTicketSummary"]').text()).toBe('1 / 2')
+    expect(wrapper.get('button[aria-label="admin.accounts.openai.codexTicketHistorySummary"]').text()).toBe('1 / 2')
     expect(wrapper.get('[data-test="data-table"]').text()).toContain('—')
     await toggleColumnMenu(wrapper)
     expect(ticketMenuOption(wrapper)).toBeDefined()
@@ -228,12 +229,22 @@ describe('admin AccountsView ticket column', () => {
     expect(getById).not.toHaveBeenCalled()
   })
 
+  it('opens read-only history even when the new server reports harvesting disabled', async () => {
+    getSettings.mockResolvedValue({ openai_codex_ticket_history_available: true, openai_codex_ticket_enabled: false })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('button[aria-label="admin.accounts.openai.codexTicketHistorySummary"]').trigger('click')
+    const panel = wrapper.getComponent({ name: 'CodexTicketDashboard' })
+    expect(panel.props('show')).toBe(true)
+    expect(panel.props('historyOnly')).toBe(true)
+  })
+
   it('hides the header, cells and menu option when globally disabled, even with saved tickets', async () => {
     getSettings.mockResolvedValue({ openai_codex_ticket_enabled: false })
     const wrapper = mountView()
     await flushPromises()
     expect(wrapper.find('[data-column="codex_ticket"]').exists()).toBe(false)
-    expect(wrapper.find('button[aria-label="admin.accounts.openai.codexTicketSummary"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="admin.accounts.openai.codexTicketHistorySummary"]').exists()).toBe(false)
     expect(wrapper.find('[data-account-name="Codex"]').exists()).toBe(true)
     await toggleColumnMenu(wrapper)
     expect(ticketMenuOption(wrapper)).toBeUndefined()
@@ -369,22 +380,20 @@ describe('admin AccountsView ticket column', () => {
 })
 
 
-describe('independent model diagnostic entry', () => {
-  it('opens the diagnostic modal with harvesting disabled and keeps the ticket center separate', async () => {
+describe('account recovery', () => {
+  it.each([['OAUTH_INTERACTION_REQUIRED', true], ['UPSTREAM_UNAVAILABLE', false]] as const)(
+    'opens interactive OAuth only for a rejected grant (%s)', async (reason, shouldOpen) => {
     listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    refreshCredentials.mockRejectedValueOnce({ reason })
     const wrapper = mountView()
     await flushPromises()
-    const selected = { id: 19, name: 'Diagnostic account', platform: 'openai', type: 'oauth', extra: { codex_ticket_harvest_enabled: false } }
-    const diagnostic = wrapper.getComponent({ name: 'CodexDiagnosticModal' })
+    const selected = { id: 19, name: 'OAuth account', platform: 'openai', type: 'oauth' }
+    const auth = wrapper.getComponent({ name: 'ReAuthAccountModal' })
     const tickets = wrapper.getComponent({ name: 'CodexTicketDashboard' })
-    wrapper.getComponent({ name: 'AccountActionMenu' }).vm.$emit('codex-diagnostic', selected)
+    wrapper.getComponent({ name: 'AccountActionMenu' }).vm.$emit('refresh-token', selected)
     await flushPromises()
-    expect(diagnostic.props('show')).toBe(true)
-    expect(diagnostic.props('account')).toEqual(selected)
-    expect(tickets.props('show')).toBe(false)
-    diagnostic.vm.$emit('close')
-    await flushPromises()
-    expect(diagnostic.props('show')).toBe(false)
+    expect(auth.props('show')).toBe(shouldOpen)
+    if (shouldOpen) expect(auth.props('account')).toEqual(selected)
     expect(tickets.props('show')).toBe(false)
   })
 })

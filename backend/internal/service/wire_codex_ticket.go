@@ -2,11 +2,12 @@ package service
 
 import (
 	"context"
-	"github.com/MACOS-DO/sub4api/internal/config"
 	"time"
+
+	"github.com/MACOS-DO/sub4api/internal/config"
 )
 
-// Prepare the harvester before the server starts the outbound plugin manager.
+// Attach the local history repository; reading history does not require an upstream probe.
 func ProvideOpenAIGatewayService(
 	accountRepo AccountRepository,
 	usageLogRepo UsageLogRepository,

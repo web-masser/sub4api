@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/MACOS-DO/sub4api/internal/config"
+	"github.com/MACOS-DO/sub4api/internal/domain"
 	"github.com/MACOS-DO/sub4api/internal/pkg/claude"
 	"github.com/MACOS-DO/sub4api/internal/pkg/logger"
 	"github.com/MACOS-DO/sub4api/internal/pkg/openai"
@@ -1769,14 +1770,11 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 
 	// Remote price mirrors can lag new releases. Never bill GPT Image 2.5 / 2.6
 	// using the older image model's rates when its entry is absent.
-	// Both families have the same published text, image and cache token rates.
-	for _, imageModel := range []string{
-		"gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
-		"gpt-image-2.5-flare-2026-09-08", "gpt-image-2.5-sunburst-2026-09-08",
-		"gpt-image-2.6-flare", "gpt-image-2.6-sunburst",
-		"gpt-image-2.6-flare-2026-11-04", "gpt-image-2.6-sunburst-2026-11-04",
-	} {
-		if model == imageModel {
+	if isGPTImage26Model(model) {
+		return openAIGPTImage25FallbackPricing
+	}
+	for _, imageModel := range []string{"gpt-image-2.5-flare", "gpt-image-2.5-sunburst"} {
+		if model == imageModel || model == imageModel+"-2026-09-08" {
 			return openAIGPTImage25FallbackPricing
 		}
 	}
@@ -1861,18 +1859,24 @@ func (s *PricingService) getHashFilePath() string {
 	return filepath.Join(s.cfg.Pricing.DataDir, "model_pricing.sha256")
 }
 
-// ListModelNamesByProvider returns all model names in the catalog whose
-// LiteLLMProvider matches the given provider string (case-insensitive).
-// The returned slice is sorted alphabetically.
-func (s *PricingService) ListModelNamesByProvider(provider string) []string {
+// ListModelNamesForPlatform returns sorted catalog names for channel pricing sync.
+func (s *PricingService) ListModelNamesForPlatform(platform domain.PlatformSpec) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	provider = strings.ToLower(strings.TrimSpace(provider))
+	provider := strings.TrimSpace(platform.LiteLLMProvider)
 	names := make([]string, 0)
 	for name, p := range s.pricingData {
-		if strings.ToLower(p.LiteLLMProvider) == provider {
+		if strings.EqualFold(p.LiteLLMProvider, provider) {
 			names = append(names, name)
+			continue
+		}
+		// Antigravity also routes Gemini models. Their catalog entries can
+		// carry different provider labels (e.g. Gemini or Vertex AI).
+		if platform.ID == domain.PlatformAntigravity && strings.HasPrefix(name, "gemini-") {
+			if _, supported := domain.DefaultAntigravityModelMapping[name]; supported {
+				names = append(names, name)
+			}
 		}
 	}
 	sort.Strings(names)

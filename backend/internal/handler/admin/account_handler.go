@@ -148,6 +148,7 @@ type CreateAccountRequest struct {
 	ExpiresAt               *int64         `json:"expires_at"`
 	AutoPauseOnExpired      *bool          `json:"auto_pause_on_expired"`
 	ProbeEnabled            *bool          `json:"upstream_billing_probe_enabled"`
+	GroupSyncEnabled        *bool          `json:"upstream_billing_group_sync_enabled"`
 	ConfirmMixedChannelRisk *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
 }
 
@@ -169,6 +170,7 @@ type UpdateAccountRequest struct {
 	ExpiresAt               *int64         `json:"expires_at"`
 	AutoPauseOnExpired      *bool          `json:"auto_pause_on_expired"`
 	ProbeEnabled            *bool          `json:"upstream_billing_probe_enabled"`
+	GroupSyncEnabled        *bool          `json:"upstream_billing_group_sync_enabled"`
 	RateSyncEnabled         *bool          `json:"upstream_billing_rate_sync_enabled"`
 	ConfirmMixedChannelRisk *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
 }
@@ -1129,6 +1131,7 @@ func (h *AccountHandler) Create(c *gin.Context) {
 			ExpiresAt:             req.ExpiresAt,
 			AutoPauseOnExpired:    req.AutoPauseOnExpired,
 			ProbeEnabled:          req.ProbeEnabled,
+			GroupSyncEnabled:      req.GroupSyncEnabled,
 			SkipMixedChannelCheck: skipCheck,
 		})
 		if execErr != nil {
@@ -1261,6 +1264,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		ExpiresAt:             req.ExpiresAt,
 		AutoPauseOnExpired:    req.AutoPauseOnExpired,
 		ProbeEnabled:          req.ProbeEnabled,
+		GroupSyncEnabled:      req.GroupSyncEnabled,
 		RateSyncEnabled:       req.RateSyncEnabled,
 		SkipMixedChannelCheck: skipCheck,
 	})
@@ -1323,23 +1327,6 @@ func (h *AccountHandler) scheduleOpenAIResponsesProbe(account *service.Account) 
 			}
 		}()
 		h.accountTestService.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), accountID)
-	}()
-}
-
-// scheduleOpenAI401Probe performs the one-time health check required when an
-// account enables automatic 401 reauthorization. The probe is deliberately
-// detached from the HTTP request because it may wait on the upstream.
-func (h *AccountHandler) scheduleOpenAI401Probe(accountID int64) {
-	if h == nil || h.accountTestService == nil || accountID <= 0 {
-		return
-	}
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("openai_auto_reauth_enable_probe_panic", "account_id", accountID, "recover", r)
-			}
-		}()
-		h.accountTestService.ProbeOpenAIOAuth401(context.Background(), accountID)
 	}()
 }
 
@@ -1519,8 +1506,15 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 	var newCredentials map[string]any
 
 	if account.IsOpenAI() {
+		if !account.IsOpenAIPersonalAccessToken() && !account.IsOpenAIAgentIdentity() &&
+			strings.TrimSpace(account.GetCredential("refresh_token")) == "" {
+			return nil, "", oauthInteractionRequired()
+		}
 		tokenInfo, err := h.openaiOAuthService.RefreshAccountToken(ctx, account)
 		if err != nil {
+			if needsInteractiveOpenAIRefresh(err) {
+				return nil, "", oauthInteractionRequired()
+			}
 			// 刷新失败但 access_token 可能仍有效，尝试设置隐私
 			service.AfterAccountCommit(ctx, func(committed context.Context) {
 				h.adminService.EnsureOpenAIPrivacy(committed, account)
@@ -2903,54 +2897,28 @@ func (h *AccountHandler) SetSchedulable(c *gin.Context) {
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
 }
 
-type SetAutoReauthRequest struct {
-	Enabled bool `json:"enabled"`
+// InteractiveOAuthRequired is the compatibility response for retired automatic
+// login endpoints. Never accept credentials or enqueue jobs on these paths.
+func InteractiveOAuthRequired(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	response.ErrorFrom(c, oauthInteractionRequired())
 }
 
-// SetAutoReauth handles toggling an OpenAI OAuth account's 401 自动授权 switch.
-// PUT /api/v1/admin/accounts/:id/auto-reauth
-func (h *AccountHandler) SetAutoReauth(c *gin.Context) {
-	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		response.BadRequest(c, "Invalid account ID")
-		return
-	}
+func oauthInteractionRequired() error {
+	return infraerrors.New(http.StatusConflict, "OAUTH_INTERACTION_REQUIRED", "Use the account's interactive OAuth authorization flow")
+}
 
-	var req SetAutoReauthRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
-		return
+func needsInteractiveOpenAIRefresh(err error) bool {
+	var failure *openai.RefreshTokenError
+	if !errors.As(err, &failure) || !failure.Permanent {
+		return false
 	}
-
-	account, err := h.adminService.GetAccount(c.Request.Context(), accountID)
-	if err != nil {
-		response.NotFound(c, "Account not found")
-		return
+	switch failure.Code {
+	case "invalid_client", "unauthorized_client", "invalid_scope":
+		return false // Changing the user's grant cannot fix client configuration.
+	default:
+		return true
 	}
-	if account.Platform != service.PlatformOpenAI || !account.IsOAuth() {
-		response.BadRequest(c, "仅支持 openai 平台的 OAuth 账号配置 401 自动授权")
-		return
-	}
-
-	status := service.AutoReauthStatusNone
-	if req.Enabled {
-		status = service.AutoReauthStatusChecking
-	}
-	if err := h.adminService.UpdateAccountExtra(c.Request.Context(), accountID, map[string]any{
-		service.AutoReauthEnabledExtraKey: req.Enabled,
-		service.AutoReauthStatusExtraKey:  status,
-	}); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	if req.Enabled {
-		h.scheduleOpenAI401Probe(accountID)
-	}
-
-	response.Success(c, gin.H{
-		"auto_reauth_enabled": req.Enabled,
-		"auto_reauth_status":  status,
-	})
 }
 
 // GetAvailableModels handles getting available models for an account

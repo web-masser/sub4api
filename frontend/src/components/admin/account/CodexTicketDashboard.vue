@@ -6,7 +6,7 @@
           <div class="min-w-0 flex-1">
             <p class="truncate text-xs font-semibold text-primary-600 dark:text-primary-400">{{ account.name }} · CODEX</p>
             <h2 class="mt-1 text-xl font-semibold text-gray-900 dark:text-white">{{ text.title }}</h2>
-            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ text.retention }}</p>
+            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ historyOnly ? text.historyRetention : text.retention }}</p>
           </div>
           <div class="flex shrink-0 items-center gap-2">
             <button type="button" class="btn btn-secondary !px-3 !py-1.5 !text-xs" :disabled="loading || accountLoading || savingParticipation" @click="reload">{{ text.refresh }}</button>
@@ -18,12 +18,12 @@
         </nav>
         <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-7">
           <div v-if="error" role="alert" class="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-900/20 dark:text-red-300">{{ error }}</div>
-          <div class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 dark:border-dark-700 dark:bg-dark-800">
+          <div v-if="!historyOnly" class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 dark:border-dark-700 dark:bg-dark-800">
             <div class="flex items-baseline gap-2"><strong class="text-2xl font-semibold tabular-nums text-primary-600 dark:text-primary-400">{{ statuses.filter(status => status.ready).length }} / {{ statuses.length }}</strong><span class="text-sm text-gray-600 dark:text-dark-300">{{ text.available }}</span></div>
             <div class="flex max-w-full items-center gap-2 text-xs text-gray-500 dark:text-dark-400"><span class="truncate" :title="fingerprintCommit">{{ text.fingerprint }} {{ fingerprintCommit ? fingerprintCommit.slice(0, 12) : '—' }}</span><button type="button" class="shrink-0 font-medium text-primary-600 hover:underline disabled:opacity-50 dark:text-primary-400" :disabled="refreshingBank" @click="updateFingerprint">{{ text.updateBank }}</button></div>
           </div>
 
-          <section v-if="activeTab === 'tickets'" :aria-label="text.current">
+          <section v-if="!historyOnly && activeTab === 'tickets'" :aria-label="text.current">
             <div class="mb-4 rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-800">
               <div class="flex items-center justify-between gap-4">
                 <span class="text-sm font-semibold text-gray-900 dark:text-white">{{ text.accountParticipation }}</span>
@@ -124,11 +124,12 @@ import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import type { Account } from '@/types'
 
-const props = defineProps<{ show: boolean; account: Account | null }>()
+const props = defineProps<{ show: boolean; account: Account | null; historyOnly?: boolean }>()
 const emit = defineEmits<{ close: []; updated: [account: Account] }>()
 const { locale } = useI18n()
 const text = computed(() => locale.value.startsWith('zh') ? {
   title: '票据中心', retention: '流水保留 90 天 · 失效凭据仅管理员可查看', refresh: '刷新', close: '关闭',
+  historyRetention: '只读历史 · 流水保留 90 天，不显示会话凭据',
   available: '可用票 / 模型', fingerprint: '指纹版本', updateBank: '校验并更新', fingerprintSourceUnavailable: '指纹源暂时无法访问，当前版本已保留，请稍后重试。', fingerprintSourceIncompatible: '指纹源格式与当前服务版本不兼容，当前版本已保留。', tabs: '票据中心导航',
   current: '当前票据', attempts: '打票流水', invalidations: '票据过期历史',
   noModels: '当前没有需要打票的模型', length: '票据长度', acquired: '获取于', present: '已携带', absent: '未携带',
@@ -146,6 +147,7 @@ const text = computed(() => locale.value.startsWith('zh') ? {
   error: '操作失败', buildDisabled: '当前服务版本不提供打票功能。指纹校验和普通转发不受影响。'
 } : {
   title: 'Ticket center', retention: 'Records retained for 90 days · credentials visible to admins only', refresh: 'Refresh', close: 'Close',
+  historyRetention: 'Read-only history · records retained for 90 days; session credentials are not shown',
   available: 'Ready / models', fingerprint: 'Fingerprint version', updateBank: 'Verify & update', fingerprintSourceUnavailable: 'Fingerprint source is temporarily unavailable. The current version was kept; try again later.', fingerprintSourceIncompatible: 'The fingerprint source format is incompatible with this server. The current version was kept.', tabs: 'Ticket center navigation',
   current: 'Current tickets', attempts: 'Ticket attempts', invalidations: 'Ticket expiry history',
   noModels: 'No models currently require tickets', length: 'Ticket length', acquired: 'Acquired', present: 'Present', absent: 'Absent',
@@ -165,7 +167,7 @@ const text = computed(() => locale.value.startsWith('zh') ? {
 type Tab = 'tickets' | 'attempts' | 'invalidations'
 const activeTab = ref<Tab>('tickets')
 const tabs = computed(() => [
-  { value: 'tickets' as const, label: text.value.current },
+  ...(props.historyOnly ? [] : [{ value: 'tickets' as const, label: text.value.current }]),
   { value: 'attempts' as const, label: text.value.attempts },
   { value: 'invalidations' as const, label: text.value.invalidations }
 ])
@@ -261,7 +263,7 @@ const attemptFields = computed(() => {
   ]
 })
 function switchTab(tab: Tab) {
-  if (activeTab.value === tab) return
+  if (activeTab.value === tab || (props.historyOnly && tab === 'tickets')) return
   activeTab.value = tab
   if (tab === 'attempts' || tab === 'invalidations') { page.value = 1; loadEvents() }
 }
@@ -372,6 +374,11 @@ async function updateFingerprint() {
 async function reload() {
   if (!props.show || !props.account) return
   error.value = ''
+  if (props.historyOnly) {
+    models.value = (props.account.codex_turn_tickets ?? []).map(status => status.model)
+    await loadEvents()
+    return
+  }
   await Promise.all([loadAccount(), loadFingerprint(), loadEvents()])
 }
 async function harvestModel(model: string) {
@@ -399,7 +406,7 @@ async function openDetail(event: tickets.TicketEvent) {
   detail.value = event
   rawDetail.value = null
   detailError.value = ''
-  if (event.kind !== 'invalidation' || !props.account) return
+  if (props.historyOnly || event.kind !== 'invalidation' || !props.account) return
   detailLoading.value = true
   try {
     const data = await tickets.invalidation(props.account.id, event.id)
@@ -409,7 +416,7 @@ async function openDetail(event: tickets.TicketEvent) {
 }
 function closeDetail() { detail.value = null; rawDetail.value = null }
 async function copy(value?: string | null) { if (value) await navigator.clipboard.writeText(value) }
-watch(() => [props.show, props.account?.id], () => {
+watch(() => [props.show, props.account?.id, props.historyOnly], () => {
   ++accountSessionSerial
   ++accountLoadSerial
   ++bankLoadSerial
@@ -425,9 +432,11 @@ watch(() => [props.show, props.account?.id], () => {
   error.value = ''
   loading.value = false
   ++loadSerial
+  events.value = []
+  total.value = 0
   closeDetail()
   if (!props.show || !props.account) return
-  activeTab.value = 'tickets'
+  activeTab.value = props.historyOnly ? 'attempts' : 'tickets'
   page.value = 1
   filter.value = 'all'
   modelFilter.value = ''

@@ -21,7 +21,7 @@ func (r *codexTicketSettingRepo) GetValue(ctx context.Context, key string) (stri
 	return r.codexPolicyMigrationRepoStub.GetValue(ctx, key)
 }
 
-func TestCodexTicketEnabledRuntimeSettingOverridesYaml(t *testing.T) {
+func TestStoredTicketSettingsCannotEnableReplay(t *testing.T) {
 	repo := &codexTicketSettingRepo{codexPolicyMigrationRepoStub: &codexPolicyMigrationRepoStub{values: map[string]string{}}}
 	settings := NewSettingService(repo, &config.Config{})
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: false, FailClosed: true}, nil)
@@ -37,15 +37,15 @@ func TestCodexTicketEnabledRuntimeSettingOverridesYaml(t *testing.T) {
 
 	repo.values[SettingKeyOpenAICodexTicketEnabled] = "true"
 	settings.InvalidateOpenAICodexTicketEnabledCache()
-	require.True(t, svc.openAICodexTicketEnabled())
+	require.False(t, svc.openAICodexTicketEnabled())
 	echoed := http.Header{}
 	echoed.Set(openAICodexTurnStateHeader, "client-state")
 	require.NoError(t, svc.applyOpenAICodexTicket(context.Background(), account, "gpt-6-astra", echoed))
 	require.Equal(t, "client-state", echoed.Get(openAICodexTurnStateHeader))
-	// 开启且客户端未回带时才注入票。
+	// Even a legacy "enabled" value cannot inject a stored credential.
 	fresh := http.Header{}
 	require.NoError(t, svc.applyOpenAICodexTicket(context.Background(), account, "gpt-6-astra", fresh))
-	require.Equal(t, fakeCodexTicketState(292), fresh.Get(openAICodexTurnStateHeader))
+	require.Empty(t, fresh)
 
 	repo.values[SettingKeyOpenAICodexTicketEnabled] = "false"
 	settings.InvalidateOpenAICodexTicketEnabledCache()

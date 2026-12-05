@@ -35,41 +35,51 @@ func (r *codexParticipationRepo) ListByPlatform(context.Context, string) ([]Acco
 	return []Account{*r.account}, nil
 }
 
-func TestCodexTicketParticipationCanBeRestoredWhenRuntimeDisabled(t *testing.T) {
+func TestArchivedTicketParticipationCannotBeChanged(t *testing.T) {
 	account := ticketTestAccount(71)
 	account.Status = "disabled"
 	account.Extra = map[string]any{codexTicketAccountEnabledKey: false, codexTicketModelsEnabledKey: map[string]any{"gpt-6-astra": false, "gpt-5.6-sol": false}, "codex_allow_without_ticket": false}
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: false}, nil)
 	svc.accountRepo = &codexParticipationRepo{account: account}
-	require.NoError(t, svc.SetCodexTicketParticipation(context.Background(), account.ID, false, map[string]bool{"gpt-6-astra": true, "gpt-5.6-sol": false}))
+	require.ErrorIs(t, svc.SetCodexTicketParticipation(context.Background(), account.ID, false, map[string]bool{"gpt-6-astra": true}), ErrCodexTicketHistoryReadOnly)
 	require.False(t, CodexTicketHarvestEnabled(account, "gpt-6-astra"))
-	require.NoError(t, svc.SetCodexTicketParticipation(context.Background(), account.ID, true, map[string]bool{"gpt-6-astra": true, "gpt-5.6-sol": false}))
-	require.True(t, CodexTicketHarvestEnabled(account, "gpt-6-astra"))
+	require.ErrorIs(t, svc.SetCodexTicketParticipation(context.Background(), account.ID, true, map[string]bool{"gpt-6-astra": true}), ErrCodexTicketHistoryReadOnly)
+	require.False(t, CodexTicketHarvestEnabled(account, "gpt-6-astra"))
 	require.False(t, CodexTicketHarvestEnabled(account, "gpt-5.6-sol"))
 	require.Equal(t, false, account.Extra["codex_allow_without_ticket"])
 }
 
-func TestCodexTicketHarvesterNotificationRescansWithoutBypassingParticipation(t *testing.T) {
+type readOnlyTicketHistory struct {
+	CodexTicketAttemptRepository
+	cleaned chan struct{}
+}
+
+func (h *readOnlyTicketHistory) Cleanup(context.Context) error {
+	select {
+	case h.cleaned <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func TestCodexTicketHistoryCleanupDoesNotScanAccounts(t *testing.T) {
 	account := ticketTestAccount(71)
 	account.Extra = map[string]any{codexTicketAccountEnabledKey: false}
 	repo := &codexParticipationRepo{account: account, scans: make(chan struct{}, 10)}
 	upstream := &httpUpstreamRecorder{}
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, HarvestProbeIntervalSeconds: 3600}, upstream)
 	svc.accountRepo = repo
-	svc.StartOpenAICodexTicketHarvester()
-	defer svc.StopOpenAICodexTicketHarvester()
+	history := &readOnlyTicketHistory{cleaned: make(chan struct{}, 1)}
+	svc.SetCodexTicketHistory(history)
+	svc.StartCodexTicketHistoryCleanup()
+	defer svc.StopCodexTicketHistoryCleanup()
 	select {
-	case <-repo.scans:
+	case <-history.cleaned:
 	case <-time.After(time.Second):
-		t.Fatal("initial scan missing")
+		t.Fatal("history retention did not start")
 	}
-	svc.notifyOpenAICodexTicketHarvester()
-	select {
-	case <-repo.scans:
-	case <-time.After(time.Second):
-		t.Fatal("notification did not wake the scheduler")
-	}
-	svc.StopOpenAICodexTicketHarvester()
+	svc.StopCodexTicketHistoryCleanup()
+	require.Empty(t, repo.scans)
 	require.Empty(t, upstream.requests)
 }
 
@@ -109,7 +119,7 @@ func TestCodexTicketHarvestStillHonorsRuntimeGates(t *testing.T) {
 	}
 }
 
-func TestCodexTicketParticipationBypassesMissingTicketGateUntilReenabled(t *testing.T) {
+func TestArchivedParticipationNeverBlocksMissingTicket(t *testing.T) {
 	account := ticketTestAccount(71)
 	account.Extra = map[string]any{"codex_allow_without_ticket": false}
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true}, nil)
@@ -118,28 +128,24 @@ func TestCodexTicketParticipationBypassesMissingTicketGateUntilReenabled(t *test
 	models := map[string]bool{"gpt-6-astra": false, "gpt-5.6-sol": true}
 
 	for _, enabled := range []bool{false, true, false} {
-		require.NoError(t, svc.SetCodexTicketParticipation(ctx, account.ID, enabled, models))
-		require.Equal(t, enabled, svc.openAICodexTicketBlocksAccount(account, "gpt-5.6-sol"))
+		require.ErrorIs(t, svc.SetCodexTicketParticipation(ctx, account.ID, enabled, models), ErrCodexTicketHistoryReadOnly)
+		require.False(t, svc.openAICodexTicketBlocksAccount(account, "gpt-5.6-sol"))
 		projected := ticketTestAccount(account.ID)
 		projected.SchedulerTicketProjection = true
 		projected.Extra = map[string]any{
 			codexTicketAccountEnabledKey: enabled, "codex_allow_without_ticket": false,
 			CodexTicketReadyModelsExtraKey: map[string]bool{}, codexTicketModelsEnabledKey: models,
 		}
-		require.Equal(t, enabled, svc.openAICodexTicketBlocksAccount(projected, "gpt-5.6-sol"))
+		require.False(t, svc.openAICodexTicketBlocksAccount(projected, "gpt-5.6-sol"))
 		_, err := svc.applyOpenAICodexTicketWithGeneration(ctx, account, "gpt-5.6-sol", http.Header{})
-		if enabled {
-			require.ErrorIs(t, err, ErrOpenAICodexTicketUnavailable)
-		} else {
-			require.NoError(t, err)
-		}
+		require.NoError(t, err)
 		for _, status := range OpenAICodexTicketStatuses(account, svc.openAICodexTicketConfig(), time.Now()) {
 			if status.Model == "gpt-5.6-sol" {
-				require.Equal(t, enabled, status.Blocked)
+				require.False(t, status.Blocked)
 			}
 		}
 		require.False(t, svc.openAICodexTicketBlocksAccount(account, "gpt-6-astra"), "excluded model stays exempt when the account opts back in")
 		require.Equal(t, false, account.Extra["codex_allow_without_ticket"], "the saved policy must not change")
-		require.Equal(t, map[string]any{"gpt-6-astra": false, "gpt-5.6-sol": true}, account.Extra[codexTicketModelsEnabledKey])
+		require.NotContains(t, account.Extra, codexTicketModelsEnabledKey)
 	}
 }

@@ -2,13 +2,23 @@
 package routes
 
 import (
+	"net/http"
+
 	"github.com/MACOS-DO/sub4api/internal/handler"
+	adminhandler "github.com/MACOS-DO/sub4api/internal/handler/admin"
 	"github.com/MACOS-DO/sub4api/internal/pkg/response"
 	"github.com/MACOS-DO/sub4api/internal/server/middleware"
 	"github.com/MACOS-DO/sub4api/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+// Older admin clients still call these paths. Do not run the old jobs or
+// return reusable credentials; keep the normal refresh and OAuth routes intact.
+func ticketHistoryReadOnly(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	response.ErrorWithDetails(c, http.StatusGone, "Only ticket history summaries are available", "TICKET_HISTORY_READ_ONLY", nil)
+}
 
 // RegisterAdminRoutes 注册管理员路由
 func RegisterAdminRoutes(
@@ -196,6 +206,7 @@ func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers
 	{
 		risk.GET("/config", h.Admin.ContentModeration.GetConfig)
 		risk.PUT("/config", h.Admin.ContentModeration.UpdateConfig)
+		risk.GET("/accounts/search", h.Admin.ContentModeration.SearchAccounts)
 		risk.POST("/api-keys/test", h.Admin.ContentModeration.TestAPIKeys)
 		risk.GET("/status", h.Admin.ContentModeration.GetStatus)
 		risk.GET("/logs", h.Admin.ContentModeration.ListLogs)
@@ -390,24 +401,25 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 		accounts.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)
 		accounts.POST("/upstream-billing-probe/batch", h.Admin.Account.ProbeUpstreamBillingBatch)
+		accounts.POST("/upstream-billing-probe/group-preview", h.Admin.Account.PreviewUpstreamGroup)
 		accounts.GET("/ollama-cloud-usage/settings", h.Admin.Account.GetOllamaCloudUsageSettings)
 		accounts.PUT("/ollama-cloud-usage/settings", h.Admin.Account.UpdateOllamaCloudUsageSettings)
 		accounts.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
 		accounts.PUT("/opencode-go-usage/settings", h.Admin.Account.UpdateOpenCodeGoUsageSettings)
 		accounts.GET("/:id", h.Admin.Account.GetByID)
 		accounts.GET("/codex-ticket-cadence", h.Admin.Account.GetCodexTicketCadence)
-		accounts.PUT("/codex-ticket-cadence", h.Admin.Account.UpdateCodexTicketCadence)
+		accounts.PUT("/codex-ticket-cadence", ticketHistoryReadOnly)
 		accounts.GET("/codex-ticket-proxy-source", h.Admin.Account.GetCodexTicketProxySource)
-		accounts.PUT("/codex-ticket-proxy-source", h.Admin.Account.UpdateCodexTicketProxySource)
+		accounts.PUT("/codex-ticket-proxy-source", ticketHistoryReadOnly)
 		accounts.GET("/codex-ticket-fingerprint", h.Admin.Account.GetCodexFingerprintVersion)
-		accounts.POST("/codex-ticket-fingerprint/refresh", h.Admin.Account.RefreshCodexFingerprint)
+		accounts.POST("/codex-ticket-fingerprint/refresh", ticketHistoryReadOnly)
 		accounts.GET("/:id/codex-ticket-history", h.Admin.Account.GetCodexTicketHistory)
 		accounts.GET("/:id/codex-ticket-events", h.Admin.Account.GetCodexTicketEvents)
 		accounts.GET("/:id/codex-ticket-invalidations", h.Admin.Account.ListCodexTicketInvalidations)
-		accounts.GET("/:id/codex-ticket-invalidations/:event_id", h.Admin.Account.GetCodexTicketInvalidation)
-		accounts.POST("/:id/codex-ticket-harvest", h.Admin.Account.HarvestCodexTicket)
-		accounts.POST("/:id/codex-ticket-diagnostic", h.Admin.Account.DiagnoseCodexModels)
-		accounts.PUT("/:id/codex-ticket-participation", h.Admin.Account.SetCodexTicketParticipation)
+		accounts.GET("/:id/codex-ticket-invalidations/:event_id", ticketHistoryReadOnly)
+		accounts.POST("/:id/codex-ticket-harvest", ticketHistoryReadOnly)
+		accounts.POST("/:id/codex-ticket-diagnostic", ticketHistoryReadOnly)
+		accounts.PUT("/:id/codex-ticket-participation", ticketHistoryReadOnly)
 		accounts.GET("/:id/claude/reset-credits", h.Admin.Account.ClaudeResetCredits)
 		// Same protection as the Codex reset-quota route (admin auth, audit, compliance guard).
 		accounts.POST("/:id/claude/reset-credits/redeem", h.Admin.Account.RedeemClaudeResetCredit)
@@ -436,9 +448,9 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/:id/refresh", h.Admin.Account.Refresh)
 		accounts.POST("/:id/apply-oauth-credentials", h.Admin.Account.ApplyOAuthCredentials)
 		// 重新授权（OpenAI OAuth 自动授权 + 实时 SSE 授权日志）
-		accounts.POST("/:id/reauthorize", h.Admin.Reauthorize.Reauthorize)
+		accounts.POST("/:id/reauthorize", adminhandler.InteractiveOAuthRequired)
 		accounts.GET("/:id/reauthorize-log", h.Admin.Reauthorize.ReauthorizeLog)
-		accounts.GET("/:id/reauthorize-match", h.Admin.Reauthorize.ReauthorizeMatch)
+		accounts.GET("/:id/reauthorize-match", adminhandler.InteractiveOAuthRequired)
 		accounts.POST("/:id/set-privacy", h.Admin.Account.SetPrivacy)
 		accounts.POST("/:id/refresh-tier", h.Admin.Account.RefreshTier)
 		accounts.GET("/:id/stats", h.Admin.Account.GetStats)
@@ -454,7 +466,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/temp-unschedulable", h.Admin.Account.GetTempUnschedulable)
 		accounts.DELETE("/:id/temp-unschedulable", h.Admin.Account.ClearTempUnschedulable)
 		accounts.POST("/:id/schedulable", h.Admin.Account.SetSchedulable)
-		accounts.PUT("/:id/auto-reauth", h.Admin.Account.SetAutoReauth)
+		accounts.PUT("/:id/auto-reauth", adminhandler.InteractiveOAuthRequired)
 		accounts.POST("/models/sync-upstream-preview", h.Admin.Account.SyncUpstreamModelsPreview)
 		accounts.GET("/:id/models", h.Admin.Account.GetAvailableModels)
 		accounts.POST("/:id/models/sync-upstream", h.Admin.Account.SyncUpstreamModels)
@@ -500,8 +512,8 @@ func registerEmailManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) 
 		emails.DELETE("", h.Admin.EmailManagement.Clear)
 		emails.DELETE("/:id", h.Admin.EmailManagement.Delete)
 		emails.POST("/:id/refresh", h.Admin.EmailManagement.Refresh)
-		emails.POST("/:id/reauthorize", h.Admin.Reauthorize.ReauthorizeEmail)
-		emails.POST("/batch-reauthorize", h.Admin.Reauthorize.BatchReauthorizeEmails)
+		emails.POST("/:id/reauthorize", adminhandler.InteractiveOAuthRequired)
+		emails.POST("/batch-reauthorize", adminhandler.InteractiveOAuthRequired)
 	}
 }
 
@@ -606,7 +618,7 @@ func registerProxyRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth
 		proxies.GET("", h.Admin.Proxy.List)
 		proxies.GET("/all", h.Admin.Proxy.GetAll)
 		proxies.GET("/codex-ticket-pool", h.Admin.Proxy.GetCodexTicketPool)
-		proxies.PUT("/codex-ticket-pool", h.Admin.Proxy.UpdateCodexTicketPool)
+		proxies.PUT("/codex-ticket-pool", ticketHistoryReadOnly)
 		// 代理导出泄露账号密码原文——要求 step-up 2FA
 		proxies.GET("/data", gin.HandlerFunc(stepUpAuth), h.Admin.Proxy.ExportData)
 		proxies.POST("/data", h.Admin.Proxy.ImportData)

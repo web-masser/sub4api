@@ -20,9 +20,9 @@ const account = {
 const attempt = { id: 1, model: 'gpt-5.6-sol', occurred_at: '2026-09-22T08:00:00Z', kind: 'miss', reason_code: 'fingerprint_mismatch' }
 const expired = { id: 2, model: 'gpt-5.6-sol', occurred_at: '2026-09-22T09:00:00Z', kind: 'invalidation', reason_code: 'upstream_new_turn_state' }
 
-function mountDashboard(value: Account = account) {
+function mountDashboard(value: Account = account, historyOnly = false) {
   return mount(CodexTicketDashboard, {
-    props: { show: true, account: value },
+    props: { show: true, account: value, historyOnly },
     attachTo: document.body,
     global: {
       stubs: {
@@ -44,6 +44,23 @@ describe('Codex ticket dashboard', () => {
       items: params.filter === 'invalidation' ? [expired] : [attempt], total: 1
     }))
     invalidation.mockResolvedValue({ ...expired, original_ticket: 'old-secret', returned_ticket: 'new-secret' })
+  })
+
+  it('shows audit history without management actions or raw credentials', async () => {
+    const wrapper = mountDashboard(account, true)
+    await flushPromises()
+    const tabs = wrapper.findAll('nav button')
+    expect(tabs.map(tab => tab.text())).toEqual(['打票流水', '票据过期历史'])
+    expect(events).toHaveBeenCalledWith(account.id, expect.objectContaining({ filter: 'attempts' }))
+    await tabs[1].trigger('click')
+    await flushPromises()
+    await wrapper.get('section[aria-label="票据过期历史"] button').trigger('click')
+    await flushPromises()
+    expect(getById).not.toHaveBeenCalled()
+    expect(fingerprint).not.toHaveBeenCalled()
+    expect(invalidation).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('old-secret')
+    wrapper.unmount()
   })
 
   it('separates current tickets, failed attempts and invalidation history', async () => {

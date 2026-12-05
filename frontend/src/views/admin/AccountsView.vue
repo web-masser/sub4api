@@ -224,24 +224,37 @@
           </template>
           <template #cell-name="{ row, value }">
             <div class="flex flex-col">
-              <HelpTooltip
-                v-if="accountHomepageUrl(row)"
-                :content="accountHomepageUrl(row)"
-                width-class="w-max max-w-sm break-all"
-                class="-ml-1 self-start"
-              >
-                <template #trigger>
-                  <a
-                    :href="accountHomepageUrl(row)"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-600 dark:text-white"
-                  >
-                    {{ value }}
-                  </a>
-                </template>
-              </HelpTooltip>
-              <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+              <div class="flex items-center gap-1">
+                <HelpTooltip
+                  v-if="accountHomepageUrl(row)"
+                  :content="accountHomepageUrl(row)"
+                  width-class="w-max max-w-sm break-all"
+                  class="-ml-1"
+                >
+                  <template #trigger>
+                    <a
+                      :href="accountHomepageUrl(row)"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-600 dark:text-white"
+                    >
+                      {{ value }}
+                    </a>
+                  </template>
+                </HelpTooltip>
+                <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+                <button
+                  v-if="row.type === 'apikey' || (row.platform === 'antigravity' && row.type === 'upstream')"
+                  type="button"
+                  class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-blue-600 hover:bg-blue-50 disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+                  :title="t('admin.accounts.upstreamBilling.saveGroup')"
+                  :aria-label="t('admin.accounts.upstreamBilling.saveGroup')"
+                  :disabled="syncingUpstreamGroup.has(row.id)"
+                  @click.stop="syncUpstreamGroup(row)"
+                >
+                  <Icon name="refresh" size="xs" :class="{ 'animate-spin': syncingUpstreamGroup.has(row.id) }" />
+                </button>
+              </div>
               <span
                 v-if="accountDisplayEmail(row)"
                 class="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]"
@@ -296,9 +309,9 @@
               v-if="row.platform === 'openai' && (row.type === 'oauth' || row.type === 'setup-token')"
               type="button"
               class="rounded-lg px-2 py-1 text-sm font-semibold tabular-nums text-primary-600 transition hover:bg-primary-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 dark:text-primary-400 dark:hover:bg-primary-900/20"
-              :aria-label="t('admin.accounts.openai.codexTicketSummary', ticketSummary(row))"
+              :aria-label="t('admin.accounts.openai.codexTicketHistorySummary', ticketSummary(row))"
               @click="openCodexTickets(row)"
-            >{{ ticketSummary(row).ready }} / {{ ticketSummary(row).total }}</button>
+            >{{ ticketSummary(row).recorded }} / {{ ticketSummary(row).total }}</button>
             <span v-else class="text-gray-400">—</span>
           </template>
           <template #cell-schedulable="{ row }">
@@ -307,59 +320,15 @@
            </button>
          </template>
           <template #cell-auto_reauth="{ row }">
-            <div v-if="isReauthorizable(row)" class="flex items-center gap-1.5">
-              <button @click="handleToggleAutoReauth(row)" :disabled="togglingAutoReauth === row.id" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[autoReauthEnabled(row) ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="autoReauthEnabled(row) ? t('admin.accounts.columns.autoReauthEnabled') : t('admin.accounts.columns.autoReauthDisabled')">
-                <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[autoReauthEnabled(row) ? 'translate-x-4' : 'translate-x-0']" />
-              </button>
-              <span v-if="autoReauthFailureCount(row) > 0" class="inline-flex items-center rounded-md bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300" :title="t('admin.accounts.columns.autoReauthFailures')">
-                {{ autoReauthFailureCount(row) }}/{{ autoReauthMaxFailures }}
-              </span>
-              <span
-                v-if="autoReauthStatus(row) !== 'none'"
-                class="inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium"
-                :class="autoReauthStatusClass(row)"
-              >
-                <span v-if="isAutoReauthPendingStatus(autoReauthStatus(row))" class="mr-1 h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                {{ autoReauthStatusLabel(row) }}
-              </span>
-            </div>
+            <button v-if="isReauthorizable(row)" type="button" class="text-sm text-primary-600 hover:underline" @click="handleReAuth(row)">
+              {{ t('admin.accounts.reauthorize.title') }}
+            </button>
             <span v-else class="text-sm text-gray-300 dark:text-dark-500">—</span>
           </template>
           <template #cell-auto_reauth_status="{ row }">
-            <div v-if="isReauthorizable(row)" class="flex items-center gap-1.5">
-              <button
-                v-if="isAutoReauthPendingStatus(autoReauthStatus(row))"
-                @click="handleViewReauthorizeLog(row)"
-                class="inline-flex items-center rounded-md bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-500/20 dark:text-blue-400"
-                :title="t('admin.accounts.columns.autoReauthLogHint')"
-              >
-                <span class="mr-1 h-2.5 w-2.5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent dark:border-blue-400 dark:border-t-transparent" />
-                {{ autoReauthStatusLabel(row) }}
-              </button>
-              <button
-                v-else-if="autoReauthStatus(row) === 'success'"
-                @click="handleViewReauthorizeLog(row)"
-                class="inline-flex items-center rounded-md bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400"
-                :title="t('admin.accounts.columns.autoReauthLogHint')"
-              >
-                {{ t('admin.accounts.columns.autoReauthStatusSuccess') }}
-              </button>
-              <button
-                v-else-if="autoReauthStatus(row) === 'failed'"
-                @click="handleViewReauthorizeLog(row)"
-                class="inline-flex items-center rounded-md bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700 dark:bg-red-500/20 dark:text-red-400"
-                :title="t('admin.accounts.columns.autoReauthLogHint')"
-              >
-                <span v-if="autoReauthFailureCount(row) > 0" class="mr-1">{{ autoReauthFailureCount(row) }}/{{ autoReauthMaxFailures }}</span>
-                {{ t('admin.accounts.columns.autoReauthStatusFailed') }}
-              </button>
-              <span v-else-if="autoReauthStatus(row) === 'check_failed'" class="inline-flex items-center rounded-md bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700 dark:bg-red-500/20 dark:text-red-400">
-                {{ autoReauthStatusLabel(row) }}
-              </span>
-              <span v-else class="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-500 dark:bg-dark-600 dark:text-gray-400">
-                {{ t('admin.accounts.columns.autoReauthStatusNone') }}
-              </span>
-            </div>
+            <button v-if="isReauthorizable(row)" type="button" class="text-sm text-primary-600 hover:underline" @click="handleViewReauthorizeLog(row)">
+              {{ t('admin.accounts.reauthorize.authLog') }}
+            </button>
             <span v-else class="text-sm text-gray-300 dark:text-dark-500">—</span>
           </template>
          <template #cell-today_stats="{ row }">
@@ -509,7 +478,7 @@
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" /></svg>
                <span class="text-xs">{{ t('common.delete') }}</span>
              </button>
-              <button v-if="isReauthorizable(row)" @click="handleAutoReAuth(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-primary-50 hover:text-primary-600 dark:hover:bg-primary-500/10 dark:hover:text-primary-400" :title="t('admin.accounts.reauthorize.title')">
+              <button v-if="isReauthorizable(row)" @click="handleReAuth(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-primary-50 hover:text-primary-600 dark:hover:bg-primary-500/10 dark:hover:text-primary-400" :title="t('admin.accounts.reauthorize.title')">
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
                 <span class="text-xs">{{ t('admin.accounts.reauthorize.title') }}</span>
               </button>
@@ -528,17 +497,15 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="reload" @test="handleTest" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" @codex-tickets="openEditCodexTickets" @test="handleTest" />
+    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" @test="handleTest" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" @codex-tickets="openEditTicketHistory" @test="handleTest" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
-    <ReauthorizeAutoModal :show="showAutoReAuth" :account="autoReAuthAcc" @close="closeAutoReAuth" @reauthorized="handleAutoReauthUpdated" />
     <ReauthorizeLogModal :show="showReauthorizeLog" :account="reauthorizeLogAcc" @close="closeReauthorizeLog" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" @completed="handleAccountTestCompleted" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
-    <CodexTicketDashboard :show="showCodexTickets" :account="codexTicketAcc" @close="showCodexTickets = false" @updated="handleAccountUpdated" />
-    <CodexDiagnosticModal :show="showCodexDiagnostic" :account="codexDiagnosticAcc" @close="showCodexDiagnostic = false" @completed="handleCodexDiagnosticCompleted" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" @codex-diagnostic="openCodexDiagnostic" />
+    <CodexTicketDashboard :show="showCodexTickets" :account="codexTicketAcc" history-only @close="showCodexTickets = false" />
+    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
@@ -592,10 +559,8 @@ import AccountTableFilters from '@/components/admin/account/AccountTableFilters.
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 import CodexTicketDashboard from '@/components/admin/account/CodexTicketDashboard.vue'
-import CodexDiagnosticModal from '@/components/admin/account/CodexDiagnosticModal.vue'
 import ImportDataModal from '@/components/admin/account/ImportDataModal.vue'
 import ReAuthAccountModal from '@/components/admin/account/ReAuthAccountModal.vue'
-import ReauthorizeAutoModal from '@/components/admin/account/ReauthorizeAutoModal.vue'
 import ReauthorizeLogModal from '@/components/admin/account/ReauthorizeLogModal.vue'
 import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
 import AccountStatsModal from '@/components/admin/account/AccountStatsModal.vue'
@@ -613,10 +578,10 @@ import Icon from '@/components/icons/Icon.vue'
 import ErrorPassthroughRulesModal from '@/components/admin/ErrorPassthroughRulesModal.vue'
 import TLSFingerprintProfilesModal from '@/components/admin/TLSFingerprintProfilesModal.vue'
 import { fetchAllAccountIds } from '@/utils/accountSelection'
-import { buildGrokUsageRefreshKey, buildOpenAIUsageRefreshKey } from '@/utils/accountUsageRefresh'
+import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { formatMultiplier } from '@/utils/formatters'
@@ -679,20 +644,20 @@ const showCreate = ref(false)
 const showEdit = ref(false)
 const showCodexTickets = ref(false)
 const codexTicketAcc = ref<Account | null>(null)
-const showCodexDiagnostic = ref(false)
-const codexDiagnosticAcc = ref<Account | null>(null)
 const codexTicketGloballyEnabled = ref(false)
 let codexTicketSettingsRequestId = 0
-function openEditCodexTickets() { if (edAcc.value) { showEdit.value = false; openCodexTickets(edAcc.value) } }
-function openCodexTickets(account: Account) { showCodexDiagnostic.value = false; codexTicketAcc.value = account; showCodexTickets.value = true }
-function openCodexDiagnostic(account: Account) { showCodexTickets.value = false; codexDiagnosticAcc.value = account; showCodexDiagnostic.value = true }
-async function handleCodexDiagnosticCompleted(accountID: number) {
-  try { handleAccountUpdated(await adminAPI.accounts.getById(accountID)) }
-  catch (error) { console.error('Failed to refresh account after diagnostic', error) }
+function openEditTicketHistory() {
+  if (!edAcc.value) return
+  showEdit.value = false
+  openCodexTickets(edAcc.value)
+}
+function openCodexTickets(account: Account) {
+  codexTicketAcc.value = account
+  showCodexTickets.value = true
 }
 function ticketSummary(account: Account) {
   const entries = account.codex_turn_tickets ?? []
-  return { ready: entries.filter(ticket => ticket.ready).length, total: entries.length }
+  return { recorded: entries.filter(ticket => ticket.recorded ?? ticket.ready).length, total: entries.length }
 }
 
 const showSync = ref(false)
@@ -705,14 +670,42 @@ const showTempUnsched = ref(false)
 const showDeleteDialog = ref(false)
 const showCreateShadowDialog = ref(false)
 const showReAuth = ref(false)
-const showAutoReAuth = ref(false)
-const autoReAuthAcc = ref<Account | null>(null)
 const showReauthorizeLog = ref(false)
 const reauthorizeLogAcc = ref<Account | null>(null)
 const showTest = ref(false)
 const showStats = ref(false)
 const showErrorPassthrough = ref(false)
 const showTLSFingerprintProfiles = ref(false)
+
+// Proxy account counts change whenever accounts are created, deleted, imported
+// or rebound, so reload them each time a proxy-picking dialog opens. Only a
+// response newer than the last applied one is used, so a slow older response
+// never overwrites fresher counts, while a failed newer request does not
+// discard an older success; a failed refresh keeps the previous list.
+let proxiesLoadSeq = 0
+let proxiesAppliedSeq = 0
+const loadProxies = async (): Promise<void> => {
+  const seq = ++proxiesLoadSeq
+  try {
+    const list: AccountProxy[] = await adminAPI.proxies.getAllWithCount()
+    if (seq > proxiesAppliedSeq) {
+      proxiesAppliedSeq = seq
+      proxies.value = list
+    }
+  } catch (error: unknown) {
+    console.error('Failed to load proxies:', error)
+  }
+}
+watch([showCreate, showEdit, showBulkEdit], (open: boolean[], wasOpen: boolean[] | undefined) => {
+  if (open.some((isOpen: boolean, i: number) => isOpen && !wasOpen?.[i])) void loadProxies()
+})
+// Batch creation can partially succeed and keep the dialog open for the
+// remaining items, so refresh counts on every successful creation too.
+const handleAccountsCreated = (): void => {
+  void reload()
+  void loadProxies()
+}
+
 const edAcc = ref<Account | null>(null)
 const tempUnschedAcc = ref<Account | null>(null)
 const deletingAcc = ref<Account | null>(null)
@@ -724,10 +717,10 @@ const showSchedulePanel = ref(false)
 const scheduleAcc = ref<Account | null>(null)
 const scheduleModelOptions = ref<SelectOption[]>([])
 const togglingSchedulable = ref<number | null>(null)
-const togglingAutoReauth = ref<number | null>(null)
 const menu = reactive<{show:boolean, acc:Account|null, anchorRect:DOMRect|null}>({ show: false, acc: null, anchorRect: null })
 const exportingData = ref(false)
 const probingUpstreamBilling = reactive(new Set<number>())
+const syncingUpstreamGroup = reactive(new Set<number>())
 const upstreamBillingProbeGloballyEnabled = ref<boolean | undefined>(undefined)
 const upstreamBillingNow = ref(Date.now())
 const upstreamBillingRateETag = ref<string | null>(null)
@@ -852,7 +845,7 @@ const usageBatchByAccountId = ref<Record<string, AccountUsageInfo | null>>({})
 const usageBatchErrorByAccountId = ref<Record<string, string | null>>({})
 const usageBatchLoadingByAccountId = ref<Record<string, boolean>>({})
 const usageBatchRequestTokenByAccountId = ref<Record<string, number>>({})
-const usageBatchCache = new Map<number, { data: AccountUsageInfo; ts: number }>()
+const usageBatchCache = new Map<number, { data: AccountUsageInfo; ts: number; refreshKey: string }>()
 const USAGE_BATCH_CACHE_TTL = 5 * 60 * 1000
 const pendingUsageBatchIds = new Set<number>()
 let usageBatchFlushTimer: ReturnType<typeof setTimeout> | null = null
@@ -906,6 +899,7 @@ const flushQueuedUsageBatch = async () => {
   usageBatchFlushTimer = null
   const accountIDs = Array.from(pendingUsageBatchIds)
   const force = queuedUsageBatchForce
+  const refreshKeys = new Map(accounts.value.map(account => [account.id, buildAccountUsageRefreshKey(account)]))
   pendingUsageBatchIds.clear()
   queuedUsageBatchForce = false
 
@@ -936,7 +930,7 @@ const flushQueuedUsageBatch = async () => {
       nextErrors[key] = errorMap[key] ?? null
       nextLoading[key] = false
       if (usage) {
-        usageBatchCache.set(accountID, { data: usage, ts: now })
+        usageBatchCache.set(accountID, { data: usage, ts: now, refreshKey: refreshKeys.get(accountID) ?? '' })
       } else {
         usageBatchCache.delete(accountID)
       }
@@ -974,7 +968,7 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
     usageBatchCache.delete(cacheKey)
   } else {
     const cached = usageBatchCache.get(cacheKey)
-    if (cached && Date.now() - cached.ts < USAGE_BATCH_CACHE_TTL) {
+    if (cached && cached.refreshKey === buildAccountUsageRefreshKey(account) && Date.now() - cached.ts < USAGE_BATCH_CACHE_TTL) {
       setUsageBatchState(cacheKey, cached.data, null)
       setUsageBatchLoading(cacheKey, false)
       return
@@ -1512,7 +1506,6 @@ const isAnyModalOpen = computed(() => {
     showTempUnsched.value ||
     showDeleteDialog.value ||
     showReAuth.value ||
-    showAutoReAuth.value ||
     showReauthorizeLog.value ||
     showTest.value ||
     showStats.value ||
@@ -1545,7 +1538,7 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
     current.extra?.auto_reauth_enabled !== next.extra?.auto_reauth_enabled ||
     current.extra?.auto_reauth_status !== next.extra?.auto_reauth_status ||
     current.extra?.auto_reauth_fail_count !== next.extra?.auto_reauth_fail_count ||
-    buildOpenAIUsageRefreshKey(current) !== buildOpenAIUsageRefreshKey(next) ||
+    buildAccountUsageRefreshKey(current) !== buildAccountUsageRefreshKey(next) ||
     buildGrokUsageRefreshKey(current) !== buildGrokUsageRefreshKey(next)
   )
 }
@@ -1553,7 +1546,6 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
 const syncAccountRefs = (nextAccount: Account) => {
   if (edAcc.value?.id === nextAccount.id) edAcc.value = nextAccount
   if (reAuthAcc.value?.id === nextAccount.id) reAuthAcc.value = nextAccount
-  if (autoReAuthAcc.value?.id === nextAccount.id) autoReAuthAcc.value = nextAccount
   if (reauthorizeLogAcc.value?.id === nextAccount.id) reauthorizeLogAcc.value = nextAccount
   if (tempUnschedAcc.value?.id === nextAccount.id) tempUnschedAcc.value = nextAccount
   if (deletingAcc.value?.id === nextAccount.id) deletingAcc.value = nextAccount
@@ -1644,7 +1636,8 @@ const loadCodexTicketGlobalState = async () => {
   try {
     const settings = await adminAPI.settings.getSettings()
     if (requestId !== codexTicketSettingsRequestId) return
-    codexTicketGloballyEnabled.value = settings.openai_codex_ticket_enabled === true
+    // Older servers do not advertise the independent read-only history capability.
+    codexTicketGloballyEnabled.value = settings.openai_codex_ticket_history_available ?? (settings.openai_codex_ticket_enabled === true)
   } catch (error) {
     if (requestId !== codexTicketSettingsRequestId) return
     // Keep the last confirmed state; an initial failure leaves the column hidden.
@@ -1960,8 +1953,8 @@ const allColumns = computed(() => {
       ? [{ key: 'codex_ticket', label: t('admin.accounts.columns.codexTicket'), sortable: false }]
       : []),
     { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
-    { key: 'auto_reauth', label: t('admin.accounts.columns.autoReauth'), sortable: false },
-    { key: 'auto_reauth_status', label: t('admin.accounts.columns.autoReauthStatus'), sortable: false },
+    { key: 'auto_reauth', label: t('admin.accounts.reauthorize.title'), sortable: false },
+    { key: 'auto_reauth_status', label: t('admin.accounts.reauthorize.authLog'), sortable: false },
     { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false }
   ]
   if (!authStore.isSimpleMode) {
@@ -2426,6 +2419,27 @@ const handleAccountUpdated = (updatedAccount: Account) => {
   patchAccountInList(updatedAccount)
   enterAutoRefreshSilentWindow()
 }
+const syncUpstreamGroup = async (account: AccountListItem) => {
+  if (syncingUpstreamGroup.has(account.id)) return
+  syncingUpstreamGroup.add(account.id)
+  try {
+    const fields = await adminAPI.accounts.previewUpstreamGroup({ account_id: account.id })
+    if (!fields.name && !fields.notes) {
+      appStore.showInfo(t('admin.accounts.upstreamBilling.groupUnavailable'))
+      return
+    }
+    if (fields.name === account.name) delete fields.name
+    if (fields.notes === account.notes) delete fields.notes
+    if (fields.name || fields.notes) {
+      handleAccountUpdated(await adminAPI.accounts.update(account.id, fields))
+    }
+    appStore.showSuccess(t('admin.accounts.upstreamBilling.groupSynced'))
+  } catch (error) {
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.upstreamBilling.groupFailed')))
+  } finally {
+    syncingUpstreamGroup.delete(account.id)
+  }
+}
 const formatExportTimestamp = () => {
   const now = new Date()
   const pad2 = (value: number) => String(value).padStart(2, '0')
@@ -2525,20 +2539,6 @@ const handleSchedule = async (a: Account) => {
 const closeSchedulePanel = () => { showSchedulePanel.value = false; scheduleAcc.value = null; scheduleModelOptions.value = [] }
 const handleReAuth = (a: Account) => { reAuthAcc.value = a; showReAuth.value = true }
 const isReauthorizable = (a: Account) => a.platform === 'openai' && a.type === 'oauth'
-const handleAutoReAuth = (a: Account) => {
-  if (!isReauthorizable(a)) {
-    appStore.showError(t('admin.accounts.reauthorize.accountNotOpenAIOAuth'))
-    return
-  }
-  autoReAuthAcc.value = a
-  showAutoReAuth.value = true
-}
-const closeAutoReAuth = () => { showAutoReAuth.value = false; autoReAuthAcc.value = null }
-const handleAutoReauthUpdated = (a: Account) => {
-  patchAccountInList(a)
-  enterAutoRefreshSilentWindow()
-  reload()
-}
 const handleViewReauthorizeLog = (a: Account) => {
   reauthorizeLogAcc.value = a
   showReauthorizeLog.value = true
@@ -2559,14 +2559,28 @@ const handleDuplicateAccount = async (a: Account) => {
     duplicatingAccountIDs.delete(a.id)
   }
 }
+const lastManualRefreshAt = new Map<number, number>()
+const MANUAL_REFRESH_WARN_INTERVAL_MS = 60_000
+
 const handleRefresh = async (a: Account) => {
+  // 只提醒不阻拦：短时间内反复手动刷新可能与后台自动刷新竞争同一份轮换令牌
+  const lastAt = lastManualRefreshAt.get(a.id) ?? 0
+  if (Date.now() - lastAt < MANUAL_REFRESH_WARN_INTERVAL_MS) {
+    appStore.showWarning(t('admin.accounts.refreshTokenFrequentWarning'))
+  }
+  lastManualRefreshAt.set(a.id, Date.now())
   try {
     const result = await adminAPI.accounts.refreshCredentials(a.id)
     patchAccountInList(result.account)
     enterAutoRefreshSilentWindow()
     if (result.warning) appStore.showWarning(result.message)
   } catch (error) {
-    console.error('Failed to refresh credentials:', error)
+    if (isReauthorizable(a) && extractApiErrorCode(error) === 'OAUTH_INTERACTION_REQUIRED') {
+      appStore.showWarning(t('admin.accounts.reauthorize.interactionRequired'))
+      handleReAuth(a)
+    } else {
+      appStore.showError(extractApiErrorMessage(error, t('common.error')))
+    }
   }
 }
 const handleRecoverState = async (a: Account) => {
@@ -2672,129 +2686,6 @@ const handleToggleSchedulable = async (a: Account) => {
     togglingSchedulable.value = null
   }
 }
-const autoReauthMaxFailures = 10
-const autoReauthEnabled = (a: Account) => {
-  if (!a) return false
-  const extra = (a?.extra ?? {}) as Record<string, unknown>
-  const v = extra.auto_reauth_enabled
-  if (v === false || v === 0 || (typeof v === 'string' && ['false', '0'].includes(v.trim().toLowerCase()))) return false
-  return true
-}
-const autoReauthFailureCount = (a: Account): number => {
-  const extra = (a?.extra ?? {}) as Record<string, unknown>
-  const v = extra.auto_reauth_fail_count
-  if (typeof v === 'number') return v
-  if (typeof v === 'string') return parseInt(v, 10) || 0
-  return 0
-}
-const autoReauthStatus = (a: Account): string => {
-  const extra = (a?.extra ?? {}) as Record<string, unknown>
-  const v = extra.auto_reauth_status
-  return typeof v === 'string' && v ? v : 'none'
-}
-const isAutoReauthPendingStatus = (status: string): boolean =>
-  status === 'checking' || status === 'queued' || status === 'running'
-const autoReauthStatusLabel = (a: Account): string => {
-  switch (autoReauthStatus(a)) {
-    case 'checking': return t('admin.accounts.columns.autoReauthStatusChecking')
-    case 'queued': return t('admin.accounts.columns.autoReauthStatusQueued')
-    case 'running': return t('admin.accounts.columns.autoReauthStatusRunning')
-    case 'success': return t('admin.accounts.columns.autoReauthStatusSuccess')
-    case 'failed': return t('admin.accounts.columns.autoReauthStatusFailed')
-    case 'check_failed': return t('admin.accounts.columns.autoReauthStatusCheckFailed')
-    default: return t('admin.accounts.columns.autoReauthStatusNone')
-  }
-}
-const autoReauthStatusClass = (a: Account): string => {
-  const status = autoReauthStatus(a)
-  if (isAutoReauthPendingStatus(status)) {
-    return 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-400'
-  }
-  if (status === 'success') {
-    return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400'
-  }
-  if (status === 'failed' || status === 'check_failed') {
-    return 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400'
-  }
-  return 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
-}
-const autoReauthStatusPollDelays = [300, 700, 1400, 3000, 6000, 8000]
-const autoReauthStatusPollInFlight = ref(false)
-const pollPendingAutoReauthStatuses = async () => {
-  if (autoReauthStatusPollInFlight.value || typeof document === 'undefined' || document.hidden) return
-  if (loading.value || autoRefreshFetching.value) return
-  if (!accounts.value.some(account => isAutoReauthPendingStatus(autoReauthStatus(account)))) return
-  autoReauthStatusPollInFlight.value = true
-  try {
-    syncAccountListDerivedParams()
-    const result = await adminAPI.accounts.list(
-      pagination.page,
-      pagination.page_size,
-      toRaw(params) as any
-    )
-    if (result?.items) {
-      mergeAccountsIncrementally(result.items)
-    }
-  } catch (error) {
-    console.error('Failed to refresh pending auto-reauth statuses:', error)
-  } finally {
-    autoReauthStatusPollInFlight.value = false
-  }
-}
-const {
-  pause: pauseAutoReauthStatusPoll,
-  resume: resumeAutoReauthStatusPoll
-} = useIntervalFn(
-  () => {
-    void pollPendingAutoReauthStatuses()
-  },
-  3000,
-  { immediate: false }
-)
-const refreshAutoReauthStatus = async (accountID: number) => {
-  for (const delay of autoReauthStatusPollDelays) {
-    await new Promise<void>((resolve) => window.setTimeout(resolve, delay))
-    try {
-      const updated = await adminAPI.accounts.getById(accountID)
-      patchAccountInList(updated)
-      if (!isAutoReauthPendingStatus(autoReauthStatus(updated))) return
-    } catch (error) {
-      console.error('Failed to refresh auto-reauth status:', error)
-      return
-    }
-  }
-}
-const handleToggleAutoReauth = async (a: Account) => {
-  if (!isReauthorizable(a)) return
-  const nextEnabled = !autoReauthEnabled(a)
-  togglingAutoReauth.value = a.id
-  try {
-    const result = await adminAPI.accounts.setAutoReauth(a.id, nextEnabled)
-    const status = result.auto_reauth_status || (nextEnabled ? 'checking' : 'none')
-    patchAccountInList({
-      ...a,
-      extra: {
-        ...(a.extra ?? {}),
-        auto_reauth_enabled: result.auto_reauth_enabled,
-        auto_reauth_status: status
-      }
-    })
-    if (nextEnabled) {
-      resumeAutoReauthStatusPoll()
-      void refreshAutoReauthStatus(a.id)
-    }
-    appStore.showSuccess(
-      nextEnabled
-        ? t('admin.accounts.columns.autoReauthEnabledMsg')
-        : t('admin.accounts.columns.autoReauthDisabledMsg')
-    )
-  } catch (error: any) {
-    console.error('Failed to toggle auto-reauth:', error)
-    appStore.showError(error?.response?.data?.message || t('admin.accounts.failedToToggleAutoReauth'))
-  } finally {
-    togglingAutoReauth.value = null
-  }
-}
 const handleShowTempUnsched = (a: Account) => { tempUnschedAcc.value = a; showTempUnsched.value = true }
 const handleTempUnschedReset = async (updated: Account) => {
   showTempUnsched.value = false
@@ -2867,15 +2758,10 @@ onMounted(async () => {
   load()
   loadUpstreamBillingProbeGlobalState()
   void loadCodexTicketGlobalState()
-  const [proxiesResult, groupsResult] = await Promise.allSettled([
-    adminAPI.proxies.getAll(),
+  const [, groupsResult] = await Promise.allSettled([
+    loadProxies(),
     adminAPI.groups.getAll()
   ])
-  if (proxiesResult.status === 'fulfilled') {
-    proxies.value = proxiesResult.value
-  } else {
-    console.error('Failed to load proxies:', proxiesResult.reason)
-  }
   if (groupsResult.status === 'fulfilled') {
     groups.value = groupsResult.value
   } else {
@@ -2891,11 +2777,9 @@ onMounted(async () => {
   } else {
     pauseAutoRefresh()
   }
-  resumeAutoReauthStatusPoll()
 })
 
 onUnmounted(() => {
-  pauseAutoReauthStatusPoll()
   codexTicketSettingsRequestId += 1
   upstreamBillingRateAbortController?.abort()
   if (usageBatchFlushTimer !== null) {

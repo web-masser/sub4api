@@ -129,6 +129,7 @@ type OpenAICodexTicketStatus struct {
 	TurnStatePresent      bool       `json:"turn_state_present"`
 	CookiePresent         bool       `json:"cookie_present"`
 	FingerprintCommit     string     `json:"fingerprint_commit,omitempty"`
+	Recorded              bool       `json:"recorded,omitempty"`
 	Ready                 bool       `json:"ready"`
 	RemainingSeconds      int64      `json:"remaining_seconds"`
 	Blocked               bool       `json:"blocked"`
@@ -178,12 +179,16 @@ func OpenAICodexTicketStatuses(account *Account, cfg config.OpenAICodexTicketCon
 		}
 		var ticket *openAICodexTicket
 		if account.Extra != nil {
-			ticket = parseOpenAICodexTicketFromAny(account.ID, model, account.Extra[openAICodexTicketExtraKey(model)])
+			ticket = decodeCodexTicketRecord(account.ID, model, account.Extra[openAICodexTicketExtraKey(model)])
 		}
-		if ticket.structurallyValid(0) {
-			status.Ready = true
+		if ticket != nil && ticket.GenerationID != "" && (ticket.State != "" || ticket.Cookie != "") {
+			// An archived record is visible to admins, but is not a usable credential.
+			status.Recorded = true
+			status.Ready = ticket.structurallyValid(0)
 			status.Length = ticket.Length
-			status.CapturedAt = &ticket.CapturedAt
+			if !ticket.CapturedAt.IsZero() {
+				status.CapturedAt = &ticket.CapturedAt
+			}
 			status.TurnStatePresent = ticket.State != ""
 			status.CookiePresent = ticket.Cookie != ""
 			status.FingerprintCommit = ticket.FingerprintCommit
@@ -242,6 +247,16 @@ func (s *OpenAIGatewayService) lookupOpenAICodexTicket(account *Account, model s
 }
 
 func parseOpenAICodexTicketFromAny(accountID int64, model string, raw any) *openAICodexTicket {
+	ticket := decodeCodexTicketRecord(accountID, model, raw)
+	if !ticket.structurallyValid(0) {
+		return nil
+	}
+	return ticket
+}
+
+// Decode for historical projection only. Operational callers must use the
+// capability-checked parser above; the record itself is never an API response.
+func decodeCodexTicketRecord(accountID int64, model string, raw any) *openAICodexTicket {
 	if raw == nil {
 		return nil
 	}
@@ -260,9 +275,6 @@ func parseOpenAICodexTicketFromAny(accountID int64, model string, raw any) *open
 	ticket.State = strings.TrimSpace(ticket.State)
 	if ticket.Length == 0 {
 		ticket.Length = len(ticket.State)
-	}
-	if !ticket.structurallyValid(0) {
-		return nil
 	}
 	return &ticket
 }
@@ -588,8 +600,8 @@ func extractOpenAICodexResponseCookies(h http.Header) string {
 	return strings.Join(pairs, "; ")
 }
 
-func (s *OpenAIGatewayService) StartOpenAICodexTicketHarvester() {
-	if s == nil {
+func (s *OpenAIGatewayService) StartCodexTicketHistoryCleanup() {
+	if s == nil || s.openaiCodexTicketHistory == nil {
 		return
 	}
 	s.openaiCodexTicketLifecycleMu.Lock()
@@ -601,18 +613,24 @@ func (s *OpenAIGatewayService) StartOpenAICodexTicketHarvester() {
 	done := make(chan struct{})
 	s.openaiCodexTicketCancel = cancel
 	s.openaiCodexTicketDone = done
-	s.openaiCodexTicketWake = make(chan struct{}, 1)
 	go func() {
 		defer close(done)
-		s.openAICodexTicketHarvestLoop(ctx)
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			if err := s.openaiCodexTicketHistory.Cleanup(ctx); err != nil && ctx.Err() == nil {
+				logger.L().Warn("openai_codex_ticket history cleanup failed", zap.Error(err))
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
 	}()
-	logger.L().Info("openai_codex_ticket harvester started",
-		zap.Int("target_length", s.openAICodexTicketConfig().TargetLength),
-		zap.Strings("models", s.openAICodexTicketConfig().Models),
-	)
 }
 
-func (s *OpenAIGatewayService) StopOpenAICodexTicketHarvester() {
+func (s *OpenAIGatewayService) StopCodexTicketHistoryCleanup() {
 	if s == nil {
 		return
 	}
@@ -639,42 +657,6 @@ func (s *OpenAIGatewayService) notifyOpenAICodexTicketHarvester() {
 	select {
 	case s.openaiCodexTicketWake <- struct{}{}:
 	default:
-	}
-}
-
-func (s *OpenAIGatewayService) openAICodexTicketHarvestLoop(ctx context.Context) {
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	lastCleanup := time.Time{}
-	lastBankCheck := time.Time{}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.openaiCodexTicketWake:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(0)
-		case <-timer.C:
-			if s.settingService != nil && time.Since(lastBankCheck) >= time.Hour {
-				lastBankCheck = time.Now()
-				if _, err := s.settingService.RefreshModelTraceBank(ctx); err != nil && ctx.Err() == nil {
-					logger.L().Warn("ModelTrace fingerprint update failed; retaining last good version", zap.Error(err))
-				}
-			}
-			if s.openaiCodexTicketHistory != nil && time.Since(lastCleanup) >= time.Hour {
-				lastCleanup = time.Now()
-				if err := s.openaiCodexTicketHistory.Cleanup(ctx); err != nil && ctx.Err() == nil {
-					logger.L().Warn("openai_codex_ticket history cleanup failed", zap.Error(err))
-				}
-			}
-			s.refreshOpenAICodexTickets(ctx)
-			timer.Reset(s.openAICodexTicketNextScanDelay(time.Now()))
-		}
 	}
 }
 

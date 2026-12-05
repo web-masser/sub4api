@@ -59,3 +59,10 @@ func normalizeOpenAIClientTransport(transport OpenAIClientTransport) OpenAIClien
 		return OpenAIClientTransportUnknown
 	}
 }
+
+func resolveOpenAIWSDecisionByClientTransport(decision OpenAIWSProtocolDecision, clientTransport OpenAIClientTransport) OpenAIWSProtocolDecision {
+	if clientTransport == OpenAIClientTransportHTTP {
+		return openAIWSHTTPDecision("client_protocol_http")
+	}
+	return decision
+}

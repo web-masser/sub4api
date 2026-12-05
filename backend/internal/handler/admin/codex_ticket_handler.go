@@ -24,6 +24,9 @@ func codexTicketAccountID(c *gin.Context) (int64, bool) {
 
 func codexTicketError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, service.ErrCodexTicketHistoryReadOnly):
+		c.Header("Cache-Control", "no-store")
+		response.ErrorWithDetails(c, http.StatusGone, err.Error(), "TICKET_HISTORY_READ_ONLY", nil)
 	case errors.Is(err, service.ErrCodexTicketBuildDisabled):
 		response.ErrorWithDetails(c, http.StatusUnprocessableEntity, "This server build does not support ticket harvesting", "CODEX_TICKET_BUILD_DISABLED", nil)
 	case errors.Is(err, service.ErrCodexTicketBusy):

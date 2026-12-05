@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSchedulerCacheCodexTicketProjectionAndLegacyRebuild(t *testing.T) {
+func TestSchedulerCacheOmitsTicketsAndAcceptsLegacyProjections(t *testing.T) {
 	ctx := context.Background()
 	cache := newSchedulerCacheUnit(t)
 	now := time.Now()
@@ -37,10 +37,10 @@ func TestSchedulerCacheCodexTicketProjectionAndLegacyRebuild(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, hit)
 	require.Len(t, snapshot, 1)
-	require.True(t, snapshot[0].SchedulerTicketProjection)
-	require.Equal(t, map[string]any{"gpt-5.6-sol": true}, snapshot[0].Extra[service.CodexTicketReadyModelsExtraKey])
-	require.Equal(t, false, snapshot[0].Extra["codex_allow_without_ticket"])
-	require.Equal(t, false, snapshot[0].Extra["codex_ticket_harvest_enabled"])
+	require.False(t, snapshot[0].SchedulerTicketProjection)
+	require.NotContains(t, snapshot[0].Extra, service.CodexTicketReadyModelsExtraKey)
+	require.NotContains(t, snapshot[0].Extra, "codex_allow_without_ticket")
+	require.NotContains(t, snapshot[0].Extra, "codex_ticket_harvest_enabled")
 	require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
 	metadata, err := cache.rdb.Get(ctx, schedulerAccountMetaKey("991")).Result()
 	require.NoError(t, err)
@@ -56,6 +56,7 @@ func TestSchedulerCacheCodexTicketProjectionAndLegacyRebuild(t *testing.T) {
 		{"codex_allow_without_ticket": false},
 		{"codex_allow_without_ticket": false, service.CodexTicketReadyModelsExtraKey: map[string]bool{"gpt-5.6-sol": true}},
 		{"codex_allow_without_ticket": false, "codex_ticket_harvest_enabled": true, service.CodexTicketReadyModelsExtraKey: map[string]bool{}},
+		{"codex_turn_ticket:old": "private", "unrelated": true},
 	} {
 		legacy := *snapshot[0]
 		legacy.Extra = extra
@@ -64,9 +65,12 @@ func TestSchedulerCacheCodexTicketProjectionAndLegacyRebuild(t *testing.T) {
 		require.NoError(t, cache.rdb.Set(ctx, schedulerAccountMetaKey("991"), raw, 0).Err())
 		// Legacy writers do not advance revisions; their data becomes visible by the age plus stale-grace limit.
 		now = now.Add(schedulerSnapshotCacheMaxAge + schedulerSnapshotCacheStaleGrace)
-		_, hit, err = cache.GetSnapshot(ctx, bucket)
+		restored, hit, err := cache.GetSnapshot(ctx, bucket)
 		require.NoError(t, err)
-		require.False(t, hit, "old metadata must cause DB fallback and republish")
+		require.True(t, hit)
+		require.Len(t, restored, 1)
+		require.NotContains(t, restored[0].Extra, service.CodexTicketReadyModelsExtraKey)
+		require.NotContains(t, restored[0].Extra, "codex_turn_ticket:old")
 	}
 
 	delete(account.Extra, "codex_turn_ticket:gpt-5.6-sol")
@@ -74,7 +78,7 @@ func TestSchedulerCacheCodexTicketProjectionAndLegacyRebuild(t *testing.T) {
 	snapshot, hit, err = cache.GetSnapshot(ctx, bucket)
 	require.NoError(t, err)
 	require.True(t, hit)
-	require.Equal(t, map[string]any{}, snapshot[0].Extra[service.CodexTicketReadyModelsExtraKey])
+	require.NotContains(t, snapshot[0].Extra, service.CodexTicketReadyModelsExtraKey)
 }
 
 func TestSchedulerCacheCodexParticipationDefaultAndUpdates(t *testing.T) {
@@ -92,8 +96,8 @@ func TestSchedulerCacheCodexParticipationDefaultAndUpdates(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, hit)
 	require.Len(t, snapshot, 1)
-	require.Equal(t, false, snapshot[0].Extra["codex_ticket_harvest_enabled"])
-	require.Equal(t, map[string]any{}, snapshot[0].Extra["codex_ticket_harvest_models"])
+	require.NotContains(t, snapshot[0].Extra, "codex_ticket_harvest_enabled")
+	require.NotContains(t, snapshot[0].Extra, "codex_ticket_harvest_models")
 	require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
 	require.NotContains(t, account.Extra, "codex_ticket_harvest_enabled", "projection must not mutate source settings")
 
@@ -106,12 +110,12 @@ func TestSchedulerCacheCodexParticipationDefaultAndUpdates(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, hit)
 		require.Len(t, snapshot, 1)
-		require.Equal(t, enabled, snapshot[0].Extra["codex_ticket_harvest_enabled"])
-		require.Equal(t, !enabled, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
+		require.NotContains(t, snapshot[0].Extra, "codex_ticket_harvest_enabled")
+		require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
 	}
 }
 
-func TestSchedulerCacheCodexModelParticipationRoundTrip(t *testing.T) {
+func TestSchedulerCacheIgnoresStoredModelParticipation(t *testing.T) {
 	for _, models := range []any{
 		map[string]bool{"gpt-6-astra": false, "gpt-5.6-sol": true},
 		map[string]any{"gpt-6-astra": false, "gpt-5.6-sol": true, "legacy": "false"},
@@ -133,9 +137,9 @@ func TestSchedulerCacheCodexModelParticipationRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, hit)
 		require.Len(t, snapshot, 1)
-		require.Equal(t, map[string]any{"gpt-6-astra": false, "gpt-5.6-sol": true}, snapshot[0].Extra["codex_ticket_harvest_models"])
+		require.NotContains(t, snapshot[0].Extra, "codex_ticket_harvest_models")
 		require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
-		require.False(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-5.6-sol", false))
+		require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-5.6-sol", false))
 		require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "legacy", false))
 
 		account.Extra["codex_ticket_harvest_models"] = map[string]bool{"gpt-6-astra": true, "gpt-5.6-sol": false}
@@ -144,8 +148,8 @@ func TestSchedulerCacheCodexModelParticipationRoundTrip(t *testing.T) {
 		snapshot, hit, err = cache.GetSnapshot(ctx, bucket)
 		require.NoError(t, err)
 		require.True(t, hit)
-		require.False(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
+		require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-6-astra", false))
 		require.True(t, service.OpenAICodexAllowsWithoutTicket(snapshot[0], "gpt-5.6-sol", false))
-		require.Equal(t, false, snapshot[0].Extra["codex_allow_without_ticket"])
+		require.NotContains(t, snapshot[0].Extra, "codex_allow_without_ticket")
 	}
 }

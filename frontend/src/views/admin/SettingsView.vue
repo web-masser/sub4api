@@ -4468,23 +4468,12 @@
                 <div class="flex items-center justify-between gap-4">
                   <div class="min-w-0">
                     <h3 class="text-base font-semibold text-gray-900 dark:text-white">
-                      {{ t("admin.settings.gatewayForwarding.codexTicketEnabled") }}
+                      {{ t("admin.accounts.openai.codexTicketHistory") }}
                     </h3>
                     <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                      {{ t("admin.settings.gatewayForwarding.codexTicketEnabledDesc") }}
+                      {{ localText("票据仅供查看历史记录，不采集或重放；旧设置不影响转发。", "Ticket history is read-only. Stored settings cannot enable harvesting or replay, or block forwarding.") }}
                     </p>
                   </div>
-                  <Toggle
-                    id="codex-ticket-enabled"
-                    v-model="form.openai_codex_ticket_enabled"
-                  />
-                </div>
-                <div class="flex items-center justify-between gap-4">
-                  <div class="min-w-0">
-                    <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t("admin.settings.gatewayForwarding.codexTicketAllowWithoutTicket") }}</h3>
-                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.gatewayForwarding.codexTicketAllowWithoutTicketDesc") }}</p>
-                  </div>
-                  <Toggle id="codex-ticket-allow-without" v-model="form.openai_codex_ticket_allow_without_ticket" />
                 </div>
                 <div class="space-y-2">
                   <div class="flex items-center justify-between gap-3">
@@ -4497,7 +4486,6 @@
                   </div>
                   <textarea id="codex-probe-template" v-model="form.openai_codex_ticket_prompt_template" data-testid="codex-probe-template" aria-describedby="codex-probe-template-help" class="input w-full font-mono text-xs" rows="12" wrap="off" :spellcheck="false" :disabled="saving" />
                 </div>
-                <CodexTicketCadenceSettings ref="codexTicketCadenceRef" :saving="saving" />
                 <!-- 自动降智检测 -->
                 <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
                   <div class="flex items-center justify-between gap-4">
@@ -6077,6 +6065,7 @@
                         :options="[
                           { value: 'brave', label: 'Brave Search' },
                           { value: 'tavily', label: 'Tavily' },
+                          { value: 'exa', label: 'Exa' },
                         ]"
                         class="w-36"
                         @click.stop
@@ -9053,7 +9042,6 @@
 </template>
 
 <script setup lang="ts">
-import CodexTicketCadenceSettings from '@/components/admin/account/CodexTicketCadenceSettings.vue'
 import { ref, reactive, computed, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
@@ -9186,7 +9174,6 @@ type SettingsTab =
   | "email"
   | "backup";
 const activeTab = ref<SettingsTab>("general");
-const codexTicketCadenceRef = ref<InstanceType<typeof CodexTicketCadenceSettings> | null>(null);
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
   { key: "agreement" as SettingsTab, icon: "document" as const },
@@ -11511,13 +11498,6 @@ const siteBillingModeHint = computed(() =>
 );
 
 async function saveSettings() {
-  const cadence = codexTicketCadenceRef.value;
-  try {
-    if (activeTab.value === "gateway" || cadence?.isDirty?.()) cadence?.validate?.();
-  } catch (error) {
-    appStore.showError(extractApiErrorMessage(error, t("admin.settings.failedToSave")));
-    return;
-  }
   for (let index = 0; index < form.payment_recharge_bonus_tiers.length; index++) {
     const error = getRechargeBonusTierDraftError(
       form.payment_recharge_bonus_tiers,
@@ -11898,8 +11878,6 @@ async function saveSettings() {
       claude_code_client_version: form.claude_code_client_version?.trim() || "",
       claude_code_version_auto_sync_enabled:
         form.claude_code_version_auto_sync_enabled,
-      openai_codex_ticket_enabled: form.openai_codex_ticket_enabled,
-      openai_codex_ticket_allow_without_ticket: form.openai_codex_ticket_allow_without_ticket,
       openai_codex_ticket_prompt_template:
         form.openai_codex_ticket_prompt_template === form.openai_codex_ticket_prompt_template_default
           ? ""
@@ -12068,7 +12046,6 @@ async function saveSettings() {
       adminAPI.settings.updateSettings(payload),
     );
     settingsSaved = true;
-    if (cadence?.isDirty?.()) await cadence.save();
     for (const [key, value] of Object.entries(updated)) {
       if (key === "openai_fast_policy_settings") continue;
       if (value !== null && value !== undefined) {

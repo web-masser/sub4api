@@ -156,8 +156,11 @@ func (h *openAIWSHTTPHandoffHistory) observe(payload []byte) {
 	switch eventType {
 	case "response.output_item.done", "response.completed", "response.done":
 		h.outputBytes += int64(len(payload))
-		if h.outputBytes > h.limit || len(h.output.allItems) >= openAIWSHTTPHandoffMaxItems ||
-			gjson.GetBytes(payload, "response.output.#").Int() > openAIWSHTTPHandoffMaxItems {
+		tooLarge := h.outputBytes > h.limit || gjson.GetBytes(payload, "response.output.#").Int() > openAIWSHTTPHandoffMaxItems
+		if !tooLarge {
+			h.output.AddEvent(eventType, payload)
+		}
+		if tooLarge || h.output.overflow || len(h.output.all.items) > openAIWSHTTPHandoffMaxItems {
 			h.pending = nil
 			h.output = openAIWSToolCallReplayCollector{}
 			h.complete = false
@@ -165,7 +168,6 @@ func (h *openAIWSHTTPHandoffHistory) observe(payload []byte) {
 			h.retainedBytes = 0
 			return
 		}
-		h.output.AddEvent(eventType, payload)
 	}
 	if isOpenAIWSTerminalEvent(eventType) {
 		success := eventType == "response.completed" || eventType == "response.done"
@@ -194,6 +196,7 @@ func (h *openAIWSHTTPHandoffHistory) stripInvalidEncryptedContent(invalid map[st
 	h.input, _ = stripOpenAIInvalidEncryptedContentFromReplayItems(h.input, invalid)
 }
 
-func (s *OpenAIGatewayService) openAIWSHTTPHandoffSizeReached(payloadBytes int) bool {
-	return s.openAIWSHTTPBridgeEnabled() && int64(payloadBytes) >= s.openAIWSHTTPBridgeThresholdBytes()
+func (s *OpenAIGatewayService) openAIWSHTTPHandoffSizeReached(account *Account, payloadBytes int) bool {
+	threshold, _ := s.openAIWSHTTPBridgeThreshold(account)
+	return s.openAIWSHTTPBridgeEnabled() && int64(payloadBytes) >= threshold
 }

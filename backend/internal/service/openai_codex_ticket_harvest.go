@@ -28,6 +28,7 @@ var (
 func CodexTicketHarvestSupportedByBuild() bool { return !disableSessionTickets }
 
 var ErrCodexTicketBuildDisabled = errors.New("this server build does not support ticket harvesting")
+var ErrCodexTicketHistoryReadOnly = errors.New("only ticket history summaries are available")
 
 const codexTicketAccountEnabledKey = "codex_ticket_harvest_enabled"
 const codexTicketModelsEnabledKey = "codex_ticket_harvest_models"
@@ -395,27 +396,8 @@ func (s *OpenAIGatewayService) CodexTicketHistory(ctx context.Context, accountID
 	return rows, total, empty, nil
 }
 
-func (s *OpenAIGatewayService) SetCodexTicketParticipation(ctx context.Context, accountID int64, enabled bool, models map[string]bool) error {
-	account, err := s.accountRepo.GetByID(ctx, accountID)
-	if err != nil {
-		return err
-	}
-	if !isOpenAICodexTicketAccount(account) {
-		return ErrCodexTicketUnavailable
-	}
-	for model := range models {
-		if !s.codexTicketSupportedModel(model) {
-			return ErrCodexTicketModel
-		}
-	}
-	values := make(map[string]any, len(models))
-	for model, participating := range models {
-		values[model] = participating
-	}
-	return s.accountRepo.UpdateExtra(ctx, accountID, map[string]any{
-		codexTicketAccountEnabledKey: enabled,
-		codexTicketModelsEnabledKey:  values,
-	})
+func (*OpenAIGatewayService) SetCodexTicketParticipation(context.Context, int64, bool, map[string]bool) error {
+	return ErrCodexTicketHistoryReadOnly
 }
 
 func (s *OpenAIGatewayService) ListCodexTicketInvalidations(ctx context.Context, accountID int64, model string, start, end time.Time, page, size int) ([]CodexTicketInvalidationSummary, int64, error) {
@@ -432,16 +414,6 @@ func (s *OpenAIGatewayService) ListCodexTicketInvalidations(ctx context.Context,
 	return s.openaiCodexTicketLifecycle.ListInvalidations(ctx, accountID, model, start, end, page, size)
 }
 
-func (s *OpenAIGatewayService) GetCodexTicketInvalidation(ctx context.Context, accountID, eventID int64) (*CodexTicketInvalidation, error) {
-	if s.openaiCodexTicketLifecycle == nil {
-		return nil, ErrCodexTicketUnavailable
-	}
-	account, err := s.accountRepo.GetByID(ctx, accountID)
-	if err != nil {
-		return nil, err
-	}
-	if !isOpenAICodexTicketAccount(account) {
-		return nil, ErrCodexTicketUnavailable
-	}
-	return s.openaiCodexTicketLifecycle.GetInvalidation(ctx, accountID, eventID)
+func (*OpenAIGatewayService) GetCodexTicketInvalidation(context.Context, int64, int64) (*CodexTicketInvalidation, error) {
+	return nil, ErrCodexTicketHistoryReadOnly
 }

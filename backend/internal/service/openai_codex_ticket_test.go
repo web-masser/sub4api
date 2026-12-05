@@ -56,20 +56,18 @@ func TestCodexTicketLegacyLengthOnlyIsNotReusable(t *testing.T) {
 	}
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true}, nil)
 	headers := http.Header{}
-	require.ErrorIs(t, svc.applyOpenAICodexTicket(context.Background(), account, "gpt-6-astra", headers), ErrOpenAICodexTicketUnavailable)
+	require.NoError(t, svc.applyOpenAICodexTicket(context.Background(), account, "gpt-6-astra", headers))
 	require.Empty(t, headers.Get(openAICodexTurnStateHeader))
 }
 
-func TestCodexTicketCookieOnlyIsReusable(t *testing.T) {
+func TestCodexTicketCookieOnlyIsRecordedNotReplayed(t *testing.T) {
 	account := ticketTestAccount(41)
-	// 基础设施 Cookie（__oailb 路由）才可随票复用；账号/会话 Cookie 会被
-	// filterOpenAICodexInfrastructureCookies 丢弃。
 	account.Extra = map[string]any{openAICodexTicketExtraKey("gpt-6-astra"): verifiedTicket(account, "gpt-6-astra", "", "__oailb=old")}
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true}, nil)
 	headers := http.Header{}
 	require.NoError(t, svc.applyOpenAICodexTicket(context.Background(), account, "gpt-6-astra", headers))
 	require.Empty(t, headers.Get(openAICodexTurnStateHeader))
-	require.Equal(t, "__oailb=old", headers.Get("Cookie"))
+	require.Empty(t, headers.Get("Cookie"))
 
 	// 客户端回带 turn-state 时保持原样，不注入。
 	echoed := http.Header{}
@@ -84,13 +82,14 @@ func TestCodexTicketCookieOnlyIsReusable(t *testing.T) {
 	require.Len(t, statuses, len(models))
 	for _, status := range statuses {
 		if status.Model == "gpt-6-astra" {
-			require.True(t, status.Ready)
+			require.True(t, status.Recorded)
+			require.False(t, status.Ready)
 			require.Zero(t, status.Length)
 		}
 	}
 }
 
-func TestCodexTicketVerifiedOldCaptureDoesNotExpireByTTL(t *testing.T) {
+func TestCodexTicketOldCaptureCannotBeReplayed(t *testing.T) {
 	account := ticketTestAccount(41)
 	ticket := verifiedTicket(account, "gpt-6-astra", "state-value", "")
 	ticket.CapturedAt = time.Now().Add(-7 * 24 * time.Hour)
@@ -99,7 +98,7 @@ func TestCodexTicketVerifiedOldCaptureDoesNotExpireByTTL(t *testing.T) {
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true, FailClosed: true, TargetLength: 292}, nil)
 	headers := http.Header{}
 	require.NoError(t, svc.applyOpenAICodexTicket(context.Background(), account, ticket.Model, headers))
-	require.Equal(t, ticket.State, headers.Get(openAICodexTurnStateHeader))
+	require.Empty(t, headers.Get(openAICodexTurnStateHeader))
 }
 
 func TestCodexTicketIsolationByRawModel(t *testing.T) {
@@ -114,5 +113,7 @@ func TestCodexTicketIsolationByRawModel(t *testing.T) {
 	require.NoError(t, svc.applyOpenAICodexTicket(context.Background(), account, "gpt-5.5", oldModelHeaders))
 	require.Empty(t, oldModelHeaders.Get(openAICodexTurnStateHeader))
 	other := ticketTestAccount(42)
-	require.ErrorIs(t, svc.applyOpenAICodexTicket(context.Background(), other, "gpt-6-astra", http.Header{}), ErrOpenAICodexTicketUnavailable)
+	otherHeaders := http.Header{}
+	require.NoError(t, svc.applyOpenAICodexTicket(context.Background(), other, "gpt-6-astra", otherHeaders))
+	require.Empty(t, otherHeaders)
 }

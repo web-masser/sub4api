@@ -79,7 +79,7 @@
               autocomplete="new-password"
               class="input w-full font-mono text-sm"
               :placeholder="t('admin.emails.kyon888CdkPlaceholder')"
-              :disabled="kyon888ConfigLoading || kyon888ConfigSaving || batchAuthStatus === 'connecting' || singleAuthStatus === 'connecting'"
+              :disabled="kyon888ConfigLoading || kyon888ConfigSaving"
             />
           </label>
           <label class="space-y-1">
@@ -90,7 +90,7 @@
               maxlength="16"
               class="input w-full text-sm uppercase"
               :placeholder="t('admin.emails.kyon888CountryPlaceholder')"
-              :disabled="kyon888ConfigLoading || kyon888ConfigSaving || batchAuthStatus === 'connecting' || singleAuthStatus === 'connecting'"
+              :disabled="kyon888ConfigLoading || kyon888ConfigSaving"
             />
           </label>
         </div>
@@ -140,7 +140,7 @@
           <button
             type="button"
             class="btn btn-primary"
-            :disabled="kyon888ConfigLoading || kyon888ConfigSaving || batchAuthStatus === 'connecting' || singleAuthStatus === 'connecting'"
+            :disabled="kyon888ConfigLoading || kyon888ConfigSaving"
             @click="saveKyon888Config"
           >
             <Icon name="check" size="md" :class="kyon888ConfigSaving ? 'animate-pulse' : ''" />
@@ -224,15 +224,9 @@
                 </p>
               </div>
               <div class="flex items-center gap-2">
-                <button
-                  type="button"
-                  class="btn btn-primary btn-sm"
-                  :disabled="loading || batchRefreshing || batchAuthId === batch.id || (activeTab === 'kyon888' && !kyon888ConfigConfigured)"
-                  @click="startBatchAuth(batch)"
-                >
-                  <Icon name="play" size="sm" :class="batchAuthId === batch.id ? 'animate-spin' : ''" />
-                  <span class="ml-1">{{ t('admin.emails.batchReauthorize') }}</span>
-                </button>
+                <RouterLink to="/admin/accounts" class="btn btn-secondary btn-sm">
+                  {{ t('admin.accounts.reauthorize.title') }}
+                </RouterLink>
                 <button
                   type="button"
                   class="btn btn-secondary btn-sm"
@@ -314,16 +308,6 @@
                     <td class="whitespace-nowrap px-4 py-3 text-xs text-gray-500 dark:text-gray-400">{{ formatDate(row.created_at) }}</td>
                     <td class="px-4 py-3">
                       <div class="flex items-center justify-end gap-1 whitespace-nowrap">
-                        <button
-                          type="button"
-                          class="btn btn-secondary btn-sm"
-                          :disabled="batchRefreshing || clearingBatchId !== null || rowAuthId === row.id || (row.type === 'kyon888' && !kyon888ConfigConfigured)"
-                          :title="t('admin.emails.reauthorize')"
-                          @click="startSingleAuth(row)"
-                        >
-                          <Icon name="refresh" size="sm" :class="rowAuthId === row.id ? 'animate-spin' : ''" />
-                          <span class="ml-1 hidden lg:inline">{{ t('admin.emails.reauthorize') }}</span>
-                        </button>
                         <button v-if="isCodeTab" type="button" class="btn btn-secondary btn-sm" :disabled="batchRefreshing || clearingBatchId !== null || refreshingId === row.id" :title="t('admin.emails.refreshAc')" @click="refreshAc(row)">
                           <Icon name="refresh" size="sm" :class="refreshingId === row.id ? 'animate-spin' : ''" />
                           <span class="ml-1 hidden lg:inline">{{ t('admin.emails.refreshAc') }}</span>
@@ -357,114 +341,11 @@
       @cancel="closeConfirm"
     />
 
-    <!-- Batch Reauthorize Modal -->
-    <BaseDialog
-      :show="showBatchAuth"
-      :title="t('admin.emails.batchReauthorizeTitle')"
-      width="normal"
-      @close="closeBatchAuth"
-    >
-      <div class="space-y-4">
-        <p class="text-sm text-gray-600 dark:text-gray-400">
-          {{ activeTab === 'kyon888' ? t('admin.emails.kyon888BatchReauthorizeDesc') : t('admin.emails.batchReauthorizeDesc') }}
-        </p>
-        
-        <!-- Concurrency setting -->
-        <div v-if="batchAuthStatus === 'idle'" class="flex items-center gap-3">
-          <label class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.emails.batchReauthorizeConcurrency') }}</label>
-          <input v-model.number="batchConcurrency" type="number" min="1" max="10" class="input w-20 text-sm" />
-        </div>
-
-        <!-- Realtime log terminal -->
-        <div v-if="batchAuthStatus !== 'idle'" class="group relative">
-          <div
-            ref="batchTerminalRef"
-            class="max-h-[300px] min-h-[160px] overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-4 font-mono text-sm dark:border-dark-800 dark:bg-black"
-          >
-            <div v-for="(line, index) in batchAuthLines" :key="index" :class="line.class">
-              <span v-if="line.time" class="mr-1 text-gray-600">{{ line.time }}</span>{{ line.text }}
-            </div>
-            <div v-if="batchAuthStatus === 'connecting'" class="mt-2 flex items-center gap-2 text-gray-400">
-              <Icon name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
-              <span>{{ t('admin.emails.batchReauthorizeRunning') }}</span>
-            </div>
-            <div v-if="batchAuthStatus === 'success'" class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-green-400">
-              <Icon name="check" size="sm" :stroke-width="2" />
-              <span>{{ t('admin.emails.batchReauthorizeComplete') }}</span>
-            </div>
-            <div v-else-if="batchAuthStatus === 'error'" class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-red-400">
-              <Icon name="x" size="sm" :stroke-width="2" />
-              <span>{{ batchAuthError }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <template #footer>
-        <div class="flex justify-end gap-3">
-          <button @click="closeBatchAuth" class="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500">
-            {{ batchAuthStatus === 'idle' ? t('common.cancel') : t('common.close') }}
-          </button>
-          <button
-            v-if="batchAuthStatus === 'idle'"
-            @click="runBatchAuth"
-            :disabled="batchAuthEmailIds.length === 0"
-            class="flex items-center gap-2 rounded-lg bg-primary-500 px-4 py-2 text-sm font-medium text-white transition-all hover:bg-primary-600 disabled:cursor-not-allowed disabled:bg-primary-400"
-          >
-            <Icon name="play" size="sm" :stroke-width="2" />
-            <span>{{ t('admin.emails.batchReauthorizeStart') }} ({{ batchAuthEmailIds.length }})</span>
-          </button>
-        </div>
-      </template>
-    </BaseDialog>
-
-    <!-- Single Reauthorize Modal -->
-    <BaseDialog
-      :show="showSingleAuth"
-      :title="t('admin.emails.singleReauthorizeTitle')"
-      width="normal"
-      @close="closeSingleAuth"
-    >
-      <div class="space-y-4">
-        <p class="text-sm text-gray-600 dark:text-gray-400">
-          {{ singleAuthType === 'kyon888' ? t('admin.emails.kyon888SingleReauthorizeDesc') : t('admin.emails.singleReauthorizeDesc') }}
-          <span v-if="singleAuthEmail" class="font-mono text-xs">{{ singleAuthEmail }}</span>
-        </p>
-
-        <!-- Realtime log terminal -->
-        <div class="group relative">
-          <div
-            ref="singleTerminalRef"
-            class="max-h-[300px] min-h-[160px] overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-4 font-mono text-sm dark:border-dark-800 dark:bg-black"
-          >
-            <div v-for="(line, index) in singleAuthLines" :key="index" :class="line.class">
-              <span v-if="line.time" class="mr-1 text-gray-600">{{ line.time }}</span>{{ line.text }}
-            </div>
-            <div v-if="singleAuthStatus === 'success'" class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-green-400">
-              <Icon name="check" size="sm" :stroke-width="2" />
-              <span>{{ t('admin.emails.batchReauthorizeComplete') }}</span>
-            </div>
-            <div v-else-if="singleAuthStatus === 'error'" class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-red-400">
-              <Icon name="x" size="sm" :stroke-width="2" />
-              <span>{{ singleAuthError }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <template #footer>
-        <div class="flex justify-end">
-          <button @click="closeSingleAuth" class="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500">
-            {{ t('common.close') }}
-          </button>
-        </div>
-      </template>
-    </BaseDialog>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -508,27 +389,6 @@ const pendingBatchType = ref<EmailMailboxType | undefined>(undefined)
 const pendingClearType = ref<EmailMailboxType | undefined>(undefined)
 const clearingBatchId = ref<string | null>(null)
 
-// Batch reauthorize state
-const showBatchAuth = ref(false)
-const batchAuthStatus = ref<'idle' | 'connecting' | 'success' | 'error'>('idle')
-const batchAuthLines = ref<Array<{ text: string; time: string; class: string }>>([])
-const batchAuthError = ref('')
-const batchAuthEmailIds = ref<number[]>([])
-const batchAuthId = ref<string | null>(null) // batch_id currently being authorized
-const batchConcurrency = ref(3)
-const batchTerminalRef = ref<HTMLElement | null>(null)
-let batchAbortController: AbortController | null = null
-
-// Single reauthorize state
-const showSingleAuth = ref(false)
-const singleAuthStatus = ref<'idle' | 'connecting' | 'success' | 'error'>('idle')
-const singleAuthLines = ref<Array<{ text: string; time: string; class: string }>>([])
-const singleAuthError = ref('')
-const singleAuthEmail = ref('')
-const singleAuthType = ref<EmailMailboxType | string>('')
-const rowAuthId = ref<number | string | null>(null) // email record id being authorized
-const singleTerminalRef = ref<HTMLElement | null>(null)
-let singleAbortController: AbortController | null = null
 let kyon888QuotaTimer: number | null = null
 
 const KYON888_QUOTA_POLL_MS = 10_000
@@ -993,179 +853,6 @@ async function refreshAllRedeemable() {
   } finally {
     batchRefreshing.value = false
   }
-}
-
-// Batch reauthorize functions
-const batchAddLine = (text: string, level?: string) => {
-  const classMap: Record<string, string> = {
-    info: 'text-cyan-300', debug: 'text-gray-500', warn: 'text-yellow-300',
-    error: 'text-red-400', success: 'text-green-400'
-  }
-  const time = new Date().toLocaleTimeString()
-  batchAuthLines.value.push({ text, time, class: classMap[level || 'info'] || 'text-gray-300' })
-  nextTick(() => { if (batchTerminalRef.value) batchTerminalRef.value.scrollTop = batchTerminalRef.value.scrollHeight })
-}
-
-const startBatchAuth = (batch: EmailBatchGroup) => {
-  showBatchAuth.value = true
-  batchAuthStatus.value = 'idle'
-  batchAuthLines.value = []
-  batchAuthError.value = ''
-  batchAuthEmailIds.value = batch.items.map((r) => Number(r.id))
-  batchAuthId.value = batch.id
-}
-
-const closeBatchAuth = () => {
-  if (batchAbortController) { batchAbortController.abort(); batchAbortController = null }
-  showBatchAuth.value = false
-  batchAuthId.value = null
-  load() // refresh data
-}
-
-const runBatchAuth = async () => {
-  if (batchAuthEmailIds.value.length === 0) return
-  batchAuthStatus.value = 'connecting'
-  batchAuthLines.value = []
-  batchAuthError.value = ''
-
-  batchAbortController = new AbortController()
-  try {
-    const response = await adminAPI.emails.batchReauthorizeEmails(
-      batchAuthEmailIds.value,
-      batchConcurrency.value,
-      '',
-      batchAbortController.signal
-    )
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const reader = response.body?.getReader()
-    if (!reader) throw new Error('No response stream')
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let currentEvent = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const events = buffer.split('\n\n')
-      buffer = events.pop() || ''
-      for (const evt of events) {
-        for (const line of evt.split('\n')) {
-          if (line.startsWith('event:')) currentEvent = line.slice(6).trim()
-          else if (line.startsWith('data:')) {
-            const raw = line.slice(5).trim()
-            if (currentEvent === 'log') {
-              try {
-                const log = JSON.parse(raw)
-                batchAddLine(log.message, log.level)
-              } catch { batchAddLine(raw) }
-            } else if (currentEvent === 'result') {
-              try {
-                const result = JSON.parse(raw)
-                batchAuthStatus.value = result.success ? 'success' : 'error'
-                if (!result.success && result.message) batchAuthError.value = result.message
-                if (result.total !== undefined) {
-                  batchAddLine(`完成: 成功 ${result.success_count || 0}, 失败 ${result.fail_count || 0}, 共 ${result.total}`, result.success ? 'success' : 'warn')
-                }
-              } catch {
-                batchAuthStatus.value = 'success'
-              }
-            }
-            currentEvent = ''
-          }
-        }
-      }
-    }
-    if (batchAuthStatus.value === 'connecting') batchAuthStatus.value = 'success'
-  } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') return
-    batchAuthStatus.value = 'error'
-    batchAuthError.value = e instanceof Error ? e.message : String(e)
-  }
-}
-
-// Single reauthorize functions
-const singleAddLine = (text: string, level?: string) => {
-  const classMap: Record<string, string> = {
-    info: 'text-cyan-300', debug: 'text-gray-500', warn: 'text-yellow-300',
-    error: 'text-red-400', success: 'text-green-400'
-  }
-  const time = new Date().toLocaleTimeString()
-  singleAuthLines.value.push({ text, time, class: classMap[level || 'info'] || 'text-gray-300' })
-  nextTick(() => { if (singleTerminalRef.value) singleTerminalRef.value.scrollTop = singleTerminalRef.value.scrollHeight })
-}
-
-const startSingleAuth = async (row: EmailRecord) => {
-  showSingleAuth.value = true
-  singleAuthStatus.value = 'connecting'
-  singleAuthLines.value = []
-  singleAuthError.value = ''
-  singleAuthEmail.value = String(row.email || '')
-  singleAuthType.value = String(row.type || '')
-  rowAuthId.value = row.id
-  singleAbortController = new AbortController()
-
-  try {
-    const response = await adminAPI.emails.reauthorizeEmail(
-      row.id,
-      '',
-      singleAbortController.signal
-    )
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const reader = response.body?.getReader()
-    if (!reader) throw new Error('No response stream')
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let currentEvent = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const events = buffer.split('\n\n')
-      buffer = events.pop() || ''
-      for (const evt of events) {
-        for (const line of evt.split('\n')) {
-          if (line.startsWith('event:')) currentEvent = line.slice(6).trim()
-          else if (line.startsWith('data:')) {
-            const raw = line.slice(5).trim()
-            if (currentEvent === 'log') {
-              try {
-                const log = JSON.parse(raw)
-                singleAddLine(log.message, log.level)
-              } catch { singleAddLine(raw) }
-            } else if (currentEvent === 'result') {
-              try {
-                const result = JSON.parse(raw)
-                singleAuthStatus.value = result.success ? 'success' : 'error'
-                if (!result.success && result.message) singleAuthError.value = result.message
-              } catch {
-                singleAuthStatus.value = 'success'
-              }
-            }
-            currentEvent = ''
-          }
-        }
-      }
-    }
-    if (singleAuthStatus.value === 'connecting') singleAuthStatus.value = 'success'
-  } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') return
-    singleAuthStatus.value = 'error'
-    singleAuthError.value = e instanceof Error ? e.message : String(e)
-  }
-  // Update auth_status on the row locally
-  const target = items.value.find((r) => String(r.id) === String(row.id))
-  if (target) {
-    target.auth_status = singleAuthStatus.value === 'success' ? 'authorized' : 'failed'
-  }
-}
-
-const closeSingleAuth = () => {
-  if (singleAbortController) { singleAbortController.abort(); singleAbortController = null }
-  showSingleAuth.value = false
-  rowAuthId.value = null
-  load() // refresh data
 }
 
 watch(activeTab, () => {

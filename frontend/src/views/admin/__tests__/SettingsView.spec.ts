@@ -702,33 +702,32 @@ describe("admin SettingsView payment visible method controls", () => {
     adminSettingsFetch.mockResolvedValue(undefined);
   });
 
-  it("defaults ticket harvesting to off and preserves a saved enabled value", async () => {
+  it("does not expose or overwrite retired settings, including an old enabled flag", async () => {
     for (const enabled of [undefined, true, false]) {
       const settings = { ...baseSettingsResponse };
       if (enabled !== undefined) Object.assign(settings, { openai_codex_ticket_enabled: enabled });
       getSettings.mockResolvedValueOnce(settings);
       const wrapper = mountView();
       await flushPromises();
-      expect((wrapper.get("#codex-ticket-enabled").element as HTMLInputElement).checked).toBe(enabled ?? false);
+      expect(wrapper.find("#codex-ticket-enabled").exists()).toBe(false);
       await wrapper.find("form").trigger("submit.prevent");
       await flushPromises();
-      expect(updateSettings.mock.calls.at(-1)?.[0].openai_codex_ticket_enabled).toBe(enabled ?? false);
+      expect(updateSettings.mock.calls.at(-1)?.[0]).not.toHaveProperty("openai_codex_ticket_enabled");
       wrapper.unmount();
     }
   });
 
-  it("submits the Codex ticket harvest toggle", async () => {
+  it("cannot impose a missing-ticket block when saving unrelated settings", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,
       openai_codex_ticket_enabled: false,
     });
     const wrapper = mountView();
     await flushPromises();
-    const toggle = wrapper.get("#codex-ticket-enabled");
-    await toggle.setValue(true);
+    expect(wrapper.find("#codex-ticket-allow-without").exists()).toBe(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
-    expect(updateSettings.mock.calls[0]?.[0].openai_codex_ticket_enabled).toBe(true);
+    expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("openai_codex_ticket_allow_without_ticket");
     wrapper.unmount();
   });
 

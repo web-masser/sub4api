@@ -53,11 +53,6 @@ func ProvideAdminHandlers(
 	emailManagementHandler *admin.EmailManagementHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
-	autoReauthSvc *admin.AutoReauthService,
-	rateLimitService *service.RateLimitService,
-	accountTestService *service.AccountTestService,
-	accountUsageService *service.AccountUsageService,
-	openAIQuotaService *service.OpenAIQuotaService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	settingService *service.SettingService,
 	openAIGatewayService *service.OpenAIGatewayService,
@@ -70,15 +65,6 @@ func ProvideAdminHandlers(
 	accountHandler.SetCodexTicketGateway(openAIGatewayService)
 	proxyHandler.SetCodexTicketSettings(settingService)
 	accountHandler.SetClaudeResetCreditService(claudeResetCredits)
-	// OpenAI 401 自动授权：将触发实现注入 RateLimitService（真实流量 401 检测点）。
-	rateLimitService.SetAutoReauthService(autoReauthSvc)
-	// OpenAI 401 自动授权：管理连接测试（测试模型）命中 OpenAI OAuth 账号 401
-	// 时同样触发自动授权，让运维在账号管理页就能感知整个过程。
-	accountTestService.SetAutoReauthService(autoReauthSvc)
-	// OpenAI 401 自动授权：账号用量（codex 5h/1d）探测与管理端用量刷新、额度
-	// 消耗命中 OpenAI OAuth 账号 401 时同样触发自动授权。
-	accountUsageService.SetAutoReauthService(autoReauthSvc)
-	openAIQuotaService.SetAutoReauthService(autoReauthSvc)
 	return &AdminHandlers{
 		Dashboard:              dashboardHandler,
 		User:                   userHandler,
@@ -327,7 +313,6 @@ var ProviderSet = wire.NewSet(
 	admin.NewAuditLogHandler,
 	admin.NewEmailManagementHandler,
 	reauthorize.NewService,
-	admin.NewAutoReauthService,
 
 	// AdminHandlers and Handlers constructors
 	ProvideAdminHandlers,
