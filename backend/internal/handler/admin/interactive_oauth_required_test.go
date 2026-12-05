@@ -26,12 +26,12 @@ func TestOpenAIRefreshInteractionClassification(t *testing.T) {
 	require.ErrorIs(t, err, oauthInteractionRequired())
 }
 
-func TestLegacyAutoReauthRequiresInteractiveOAuth(t *testing.T) {
+func TestInteractiveOAuthRequiredHandler(t *testing.T) {
 	router := gin.New()
-	router.PUT("/accounts/:id/auto-reauth", InteractiveOAuthRequired)
+	router.PUT("/retired", InteractiveOAuthRequired)
 	for _, body := range []string{`{"enabled":true}`, `{"enabled":false}`, `not-json`} {
 		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/accounts/72/auto-reauth", strings.NewReader(body)))
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/retired", strings.NewReader(body)))
 		require.Equal(t, http.StatusConflict, rec.Code)
 		require.Contains(t, rec.Body.String(), "OAUTH_INTERACTION_REQUIRED")
 		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))

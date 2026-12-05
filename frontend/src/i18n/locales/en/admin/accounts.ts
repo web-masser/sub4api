@@ -1,13 +1,14 @@
 export default {
     accounts: {
       bulkSetAutoReauthConcurrency: {
-        title: 'Reauthorization concurrency',
-        hint: 'Limit how many account reauthorizations can run at the same time.',
-        label: 'Maximum concurrent requests',
-        invalid: 'Enter a positive whole number.',
-        loading: 'Loading the current setting…',
-        success: 'Concurrency limit saved: {count}.',
-        failed: 'Could not load or save the concurrency limit.'
+        trigger: 'Set 401 Auth Count',
+        title: 'Set 401 Auto-Auth Count',
+        hint: 'Once this many 401 auto-reauth jobs are running, additional jobs wait instead of increasing concurrency.',
+        label: 'Concurrent authorization count',
+        invalid: 'Enter an integer greater than or equal to 1',
+        loading: 'Loading current setting...',
+        success: '401 auto-auth count set to {count}',
+        failed: 'Failed to set 401 auto-auth count'
       },
       bps: {
         testInterrupted: 'The BPS test stream ended without a completion result.',

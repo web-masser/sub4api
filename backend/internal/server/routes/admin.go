@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/MACOS-DO/sub4api/internal/handler"
-	adminhandler "github.com/MACOS-DO/sub4api/internal/handler/admin"
 	"github.com/MACOS-DO/sub4api/internal/pkg/response"
 	"github.com/MACOS-DO/sub4api/internal/server/middleware"
 	"github.com/MACOS-DO/sub4api/internal/service"
@@ -448,9 +447,9 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/:id/refresh", h.Admin.Account.Refresh)
 		accounts.POST("/:id/apply-oauth-credentials", h.Admin.Account.ApplyOAuthCredentials)
 		// 重新授权（OpenAI OAuth 自动授权 + 实时 SSE 授权日志）
-		accounts.POST("/:id/reauthorize", adminhandler.InteractiveOAuthRequired)
+		accounts.POST("/:id/reauthorize", h.Admin.Reauthorize.Reauthorize)
 		accounts.GET("/:id/reauthorize-log", h.Admin.Reauthorize.ReauthorizeLog)
-		accounts.GET("/:id/reauthorize-match", adminhandler.InteractiveOAuthRequired)
+		accounts.GET("/:id/reauthorize-match", h.Admin.Reauthorize.ReauthorizeMatch)
 		accounts.POST("/:id/set-privacy", h.Admin.Account.SetPrivacy)
 		accounts.POST("/:id/refresh-tier", h.Admin.Account.RefreshTier)
 		accounts.GET("/:id/stats", h.Admin.Account.GetStats)
@@ -466,7 +465,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/temp-unschedulable", h.Admin.Account.GetTempUnschedulable)
 		accounts.DELETE("/:id/temp-unschedulable", h.Admin.Account.ClearTempUnschedulable)
 		accounts.POST("/:id/schedulable", h.Admin.Account.SetSchedulable)
-		accounts.PUT("/:id/auto-reauth", adminhandler.InteractiveOAuthRequired)
+		accounts.PUT("/:id/auto-reauth", h.Admin.Account.SetAutoReauth)
 		accounts.POST("/models/sync-upstream-preview", h.Admin.Account.SyncUpstreamModelsPreview)
 		accounts.GET("/:id/models", h.Admin.Account.GetAvailableModels)
 		accounts.POST("/:id/models/sync-upstream", h.Admin.Account.SyncUpstreamModels)
@@ -512,8 +511,8 @@ func registerEmailManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) 
 		emails.DELETE("", h.Admin.EmailManagement.Clear)
 		emails.DELETE("/:id", h.Admin.EmailManagement.Delete)
 		emails.POST("/:id/refresh", h.Admin.EmailManagement.Refresh)
-		emails.POST("/:id/reauthorize", adminhandler.InteractiveOAuthRequired)
-		emails.POST("/batch-reauthorize", adminhandler.InteractiveOAuthRequired)
+		emails.POST("/:id/reauthorize", h.Admin.Reauthorize.ReauthorizeEmail)
+		emails.POST("/batch-reauthorize", h.Admin.Reauthorize.BatchReauthorizeEmails)
 	}
 }
 

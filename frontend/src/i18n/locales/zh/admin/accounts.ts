@@ -1,13 +1,14 @@
 export default {
     accounts: {
       bulkSetAutoReauthConcurrency: {
-        title: '重新授权并发数',
-        hint: '限制同时进行的账号重新授权请求数。',
-        label: '最大并发请求数',
-        invalid: '请输入大于零的整数。',
-        loading: '正在读取当前设置…',
-        success: '并发上限已保存为 {count}。',
-        failed: '无法读取或保存并发上限。'
+        trigger: '一键设置401授权数量',
+        title: '设置401自动授权数量',
+        hint: '同时进行的401自动授权任务达到数量后，后续任务会等待，不会继续增加并发。',
+        label: '同时授权数量',
+        invalid: '请输入大于等于1的整数',
+        loading: '正在读取当前设置...',
+        success: '401自动授权数量已设置为 {count}',
+        failed: '设置401自动授权数量失败'
       },
       bps: {
         testInterrupted: 'BPS 测试流已中断，未收到完成结果。',
