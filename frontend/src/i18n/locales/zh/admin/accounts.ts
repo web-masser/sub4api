@@ -1,5 +1,14 @@
 export default {
     accounts: {
+      bulkSetAutoReauthConcurrency: {
+        title: '重新授权并发数',
+        hint: '限制同时进行的账号重新授权请求数。',
+        label: '最大并发请求数',
+        invalid: '请输入大于零的整数。',
+        loading: '正在读取当前设置…',
+        success: '并发上限已保存为 {count}。',
+        failed: '无法读取或保存并发上限。'
+      },
       bps: {
         testInterrupted: 'BPS 测试流已中断，未收到完成结果。',
         riskTitle: "封号风险提示",
@@ -86,6 +95,11 @@ export default {
         "templateInvalid": "共享模板配置无效，请在系统设置中修正后重试。",
         "sharedFingerprintMatch": "同组指纹通过",
         "sharedFingerprintHint": "响应符合共享指纹组，无法区分组内型号。",
+        "outsideLibrary": "回答可能来自指纹库之外的模型，无法可靠归因。",
+        "topCandidate": "首选候选模型（未确认）",
+        "insufficientMargin": "前两个候选模型的得分太接近，无法可靠区分。",
+        "belowProbabilityFloor": "最可能的候选模型仍未达到归因所需的置信度。",
+        "scoringFailed": "指纹评分未能完成，请重试。此次结果不能用来判断模型是否降智。",
         "failureHint": "“请求失败”表示请求未完成，不代表模型降智。疑似降智或不确定的结果可以复测确认。",
         "missingResult": "未返回此模型的检测结果",
         "close": "关闭降智检测",

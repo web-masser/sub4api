@@ -464,6 +464,29 @@ func TestCodexAutoDegradationCheckHealthyClearsOnlyOwnBlocks(t *testing.T) {
 	})
 }
 
+func TestCodexAutoDegradationCheckRejectedFingerprintLeavesBlockUntouched(t *testing.T) {
+	now := time.Date(2026, 10, 12, 8, 0, 0, 0, time.UTC)
+	until := now.Add(20 * time.Minute)
+	account := activeOpenAIOAuthAccount(1)
+	account.TempUnschedulableUntil = &until
+	account.TempUnschedulableReason = buildCodexAutoDegradationCheckReason("degraded", nil, until, nil)
+	repo := newCodexDegradationRepoStub(account)
+	probe := &codexDegradationProbeStub{next: func(_ int64, model string) (CodexDiagnosticVerdict, error) {
+		return CodexDiagnosticVerdict{Status: "uncertain", PredictedModel: model, Reason: "insufficient_margin_over_rival"}, nil
+	}}
+	svc := newCodexDegradationTestService(repo, probe, enabledDegradationSettings())
+	svc.now = func() time.Time { return now }
+	settings, err := svc.getSettings(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, svc.runAccountCheck(context.Background(), account.ID, settings))
+	require.Empty(t, repo.setCalls)
+	require.Empty(t, repo.clearCalls)
+	state := repo.storedState(t, account.ID)
+	require.Equal(t, "uncertain", state.Status)
+	require.Equal(t, "insufficient_margin_over_rival", state.Reason)
+	require.Equal(t, now.Add(10*time.Minute), state.NextCheckAt)
+}
+
 func TestCodexAutoDegradationCheckFailedProbeLeavesStateUntouched(t *testing.T) {
 	base := time.Date(2026, 10, 12, 8, 0, 0, 0, time.UTC)
 	foreignReason := `{"status_code":503,"until_unix":1790000000}`

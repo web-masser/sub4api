@@ -73,3 +73,15 @@ func TestNewModelTraceChallenge(t *testing.T) {
 	require.LessOrEqual(t, challenge.ExpectedCount, 332)
 	require.Contains(t, challenge.Prompt, fmt.Sprintf(" %d 个 1 到 355（含端点）的整数。", challenge.ExpectedCount))
 }
+
+func TestModelTraceV6SingleChallenge(t *testing.T) {
+	for _, offset := range []byte{0, 34} {
+		c, err := newModelTraceV6Challenge(bytes.NewReader([]byte{offset, 0, 0, 0, 0, 0}))
+		require.NoError(t, err)
+		require.Equal(t, 308+int(offset), c.ExpectedCount)
+		require.Contains(t, c.Prompt, fmt.Sprintf(" %d 个取值范围为 1 至 355（含端点）的整数。", c.ExpectedCount))
+	}
+	c, err := newModelTraceV6Challenge(bytes.NewReader([]byte{0}))
+	require.Error(t, err)
+	require.Zero(t, c)
+}

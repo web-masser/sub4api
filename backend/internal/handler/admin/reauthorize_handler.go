@@ -605,11 +605,7 @@ func (h *ReauthorizeHandler) persistTokens(ctx context.Context, accountID int64,
 	if err != nil {
 		return err
 	}
-	creds := map[string]any{
-		"access_token":  result.AccessToken,
-		"refresh_token": result.RefreshToken,
-	}
-	creds = service.SanitizeStoredCredentials(account.Platform, creds)
+	creds := openaiOAuthCredentialsFromResult(account.Credentials, result)
 
 	extra := result.Extra
 	if extra == nil {

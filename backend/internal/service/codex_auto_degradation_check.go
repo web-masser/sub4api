@@ -267,7 +267,7 @@ func (p *codexAutoDegradationGatewayProbe) ProbeCodexAutoDegradation(ctx context
 	if p == nil || p.gateway == nil {
 		return CodexDiagnosticVerdict{Status: codexAutoDegradationStatusFailed}, errors.New("codex degradation probe unavailable")
 	}
-	challenge, err := NewModelTraceChallenge()
+	challenge, err := NewModelTraceDiagnosticChallenge()
 	if err != nil {
 		return CodexDiagnosticVerdict{Status: codexAutoDegradationStatusFailed}, fmt.Errorf("generate model trace challenge: %w", err)
 	}
@@ -282,7 +282,7 @@ func (p *codexAutoDegradationGatewayProbe) ProbeCodexAutoDegradation(ctx context
 // CodexAutoDegradationCheckService 是“自动降智检测”后台运行器：
 // 每个到期的 OpenAI oauth/setup-token 活跃账号顺序执行账号原生探测，
 // degraded → 临时停调 block_minutes（到点复查并续期），
-// normal/uncertain → 解除本功能写入的封锁并按 interval_minutes 复检，
+// normal/旧版 uncertain → 解除本功能写入的封锁；V6 拒绝归因只复检，
 // failed → 不封锁、不解封，按 interval_minutes 重试。
 type CodexAutoDegradationCheckService struct {
 	accountRepo      AccountRepository
@@ -516,7 +516,7 @@ func (s *CodexAutoDegradationCheckService) currentTime() time.Time {
 //   - 尚未到期（含未来 next_check_at）→ 直接跳过，不产生任何写入；
 //   - degraded → SetTempUnschedulable(now+block_minutes, 带标记 reason)，
 //     next_check_at = now+block_minutes，复查时仍降级则续期；
-//   - normal/uncertain → 若当前封锁 reason 带本功能标记则解除，
+//   - normal/旧版 uncertain → 若当前封锁 reason 带本功能标记则解除，
 //     next_check_at = now+interval_minutes；
 //   - failed（请求/HTTP/评分失败）→ 不封锁、不解封，next_check_at = now+interval_minutes。
 func (s *CodexAutoDegradationCheckService) runAccountCheck(ctx context.Context, accountID int64, settings *CodexAutoDegradationCheckSettings) error {
@@ -568,6 +568,10 @@ func (s *CodexAutoDegradationCheckService) runAccountCheck(ctx context.Context, 
 		state.NextCheckAt = now.Add(interval)
 	default: // normal / uncertain
 		state.NextCheckAt = now.Add(interval)
+		if status == codexAutoDegradationStatusUncertain && reason != "" {
+			// A rejected candidate is neither a mismatch nor evidence of recovery.
+			break
+		}
 		if account.TempUnschedulableUntil != nil && IsCodexAutoDegradationCheckReason(account.TempUnschedulableReason) {
 			if s.rateLimitService == nil {
 				return errors.New("rate limit service unavailable for clearing auto degradation block")
@@ -585,12 +589,13 @@ func (s *CodexAutoDegradationCheckService) runAccountCheck(ctx context.Context, 
 
 // probeModels 顺序探测全部配置模型并合并判定：
 // 任一 degraded → degraded；否则任一 failed → failed；否则任一 uncertain →
-// uncertain（与 normal 同属健康）；全 normal → normal。
+// uncertain（V6 拒绝归因时附原因）；全 normal → normal。
 func (s *CodexAutoDegradationCheckService) probeModels(ctx context.Context, accountID int64, models []string) (string, string, []CodexAutoDegradationProbeResult) {
 	results := make([]CodexAutoDegradationProbeResult, 0, len(models))
 	var degraded []string
 	var failures []string
 	uncertain := false
+	var rejectionReason string
 	for _, model := range models {
 		var verdict CodexDiagnosticVerdict
 		switch {
@@ -622,6 +627,9 @@ func (s *CodexAutoDegradationCheckService) probeModels(ctx context.Context, acco
 			degraded = append(degraded, model)
 		case codexAutoDegradationStatusUncertain:
 			uncertain = true
+			if rejectionReason == "" && verdict.PredictedModel != "" {
+				rejectionReason = verdict.Reason
+			}
 		case codexAutoDegradationStatusNormal:
 		default:
 			result.Status = codexAutoDegradationStatusFailed
@@ -639,7 +647,7 @@ func (s *CodexAutoDegradationCheckService) probeModels(ctx context.Context, acco
 		return codexAutoDegradationStatusFailed, strings.Join(failures, ";"), results
 	}
 	if uncertain {
-		return codexAutoDegradationStatusUncertain, "", results
+		return codexAutoDegradationStatusUncertain, rejectionReason, results
 	}
 	return codexAutoDegradationStatusNormal, "", results
 }

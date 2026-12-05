@@ -91,10 +91,10 @@
             </div>
             <dl v-if="entry.result && entry.expanded" :id="'codex-diagnostic-detail-' + index" class="grid gap-4 border-t border-gray-200 bg-gray-50 p-4 text-xs dark:border-dark-700 dark:bg-dark-900/30 sm:grid-cols-2">
               <template v-if="entry.result.predicted_model || entry.result.probability != null">
-                <div><dt class="text-gray-500 dark:text-dark-400">{{ text('prediction') }}</dt><dd class="mt-1 break-all font-mono text-gray-800 dark:text-dark-200">{{ entry.result.predicted_model || '—' }}</dd></div>
+                <div><dt class="text-gray-500 dark:text-dark-400">{{ text(entry.status === 'uncertain' ? 'topCandidate' : 'prediction') }}</dt><dd class="mt-1 break-all font-mono text-gray-800 dark:text-dark-200">{{ entry.result.predicted_model || '—' }}</dd></div>
                 <div><dt class="text-gray-500 dark:text-dark-400">{{ text('probability') }}</dt><dd class="mt-1 text-gray-800 dark:text-dark-200">{{ entry.result.probability == null ? '—' : (entry.result.probability * 100).toFixed(1) + '%' }}</dd></div>
               </template>
-              <div v-if="entry.result.reason" class="sm:col-span-2"><dt class="text-gray-500 dark:text-dark-400">{{ text('reason') }}</dt><dd class="mt-1 whitespace-pre-wrap break-words text-gray-800 [overflow-wrap:anywhere] dark:text-dark-200">{{ entry.result.reason === 'template_invalid' ? text('templateInvalid') : entry.result.reason === 'shared_fingerprint_match' ? text('sharedFingerprintHint') : entry.result.reason }}</dd></div>
+              <div v-if="entry.result.reason" class="sm:col-span-2"><dt class="text-gray-500 dark:text-dark-400">{{ text('reason') }}</dt><dd class="mt-1 whitespace-pre-wrap break-words text-gray-800 [overflow-wrap:anywhere] dark:text-dark-200">{{ diagnosticReason(entry.result.reason) }}</dd></div>
               <div v-if="entry.result.http_status" class="sm:col-span-2"><dt class="text-gray-500 dark:text-dark-400">{{ text('httpStatus') }}</dt><dd class="mt-1 break-all text-gray-800 dark:text-dark-200">HTTP {{ entry.result.http_status }}</dd></div>
               <div class="sm:col-span-2"><dt class="text-gray-500 dark:text-dark-400">{{ text('fingerprint') }}</dt><dd class="mt-1 break-all font-mono text-gray-800 dark:text-dark-200">{{ entry.result.fingerprint_commit || diagnosticRun.fingerprintCommit || '—' }}</dd></div>
             </dl>
@@ -139,6 +139,18 @@ type DiagnosticStage = 'setup' | 'results'
 interface DiagnosticEntry { model: string; status: DiagnosticStatus; result?: tickets.TicketDiagnostic; expanded: boolean }
 interface DiagnosticRun { accountID: number; fingerprintCommit: string; entries: DiagnosticEntry[]; state: 'running' | 'finished' | 'cancelled' }
 const summaryStatuses = ['normal', 'degraded', 'uncertain', 'failed'] as const
+const reasonKeys = new Map([
+  ['template_invalid', 'templateInvalid'],
+  ['shared_fingerprint_match', 'sharedFingerprintHint'],
+  ['outside_library_or_incompatible', 'outsideLibrary'],
+  ['insufficient_margin_over_rival', 'insufficientMargin'],
+  ['below_absolute_probability_floor', 'belowProbabilityFloor'],
+  ['fingerprint_scoring_failed', 'scoringFailed']
+])
+function diagnosticReason(reason: string) {
+  const key = reasonKeys.get(reason)
+  return key ? text(key) : reason
+}
 const models = ref<string[]>([])
 const modelsLoading = ref(false)
 const modelsError = ref('')

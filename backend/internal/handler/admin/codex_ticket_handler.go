@@ -24,6 +24,8 @@ func codexTicketAccountID(c *gin.Context) (int64, bool) {
 
 func codexTicketError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, service.ErrCodexTicketBuildDisabled):
+		response.ErrorWithDetails(c, http.StatusUnprocessableEntity, "This server build does not support ticket harvesting", "CODEX_TICKET_BUILD_DISABLED", nil)
 	case errors.Is(err, service.ErrCodexTicketBusy):
 		response.ErrorWithDetails(c, http.StatusConflict, "Ticket attempt already running", "CODEX_TICKET_BUSY", nil)
 	case errors.Is(err, service.ErrCodexTicketNoProxy):
@@ -64,7 +66,9 @@ func (h *AccountHandler) GetCodexTicketHistory(c *gin.Context) {
 		return
 	}
 	available, reason := status.HarvestEnabled, ""
-	if !available {
+	if !service.CodexTicketHarvestSupportedByBuild() {
+		available, reason = false, "build_disabled"
+	} else if !available {
 		reason = "disabled"
 	}
 	if available && h.codexTicketSettings != nil {

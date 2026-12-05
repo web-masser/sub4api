@@ -42,14 +42,14 @@
                   <span class="text-xs text-gray-700 dark:text-dark-200">{{ text.modelParticipation }}</span>
                   <Toggle :model-value="participation.models[status.model] === true" :disabled="participationDisabled" :aria-label="text.modelParticipation + ' · ' + status.model" class="disabled:cursor-not-allowed disabled:opacity-50" @update:model-value="saveParticipation($event, status.model)" />
                 </div>
-                <p class="mt-2 text-xs text-gray-500 dark:text-dark-400">{{ status.harvest_enabled ? text.harvestActive : text.harvestInactive }}</p>
+                <p class="mt-2 text-xs text-gray-500 dark:text-dark-400">{{ status.harvest_build_supported === false ? text.buildDisabled : status.harvest_enabled ? text.harvestActive : status.harvest_account_enabled === false ? text.accountOff : status.harvest_model_enabled === false ? text.modelOff : text.harvestInactive }}</p>
                 <dl class="mt-4 grid grid-cols-2 gap-x-3 gap-y-3 text-xs">
                   <div><dt class="text-gray-500 dark:text-dark-400">{{ text.acquired }}</dt><dd class="mt-1 text-gray-800 dark:text-dark-200">{{ formatTime(status.captured_at) }}</dd></div>
                   <div><dt class="text-gray-500 dark:text-dark-400">{{ text.length }}</dt><dd class="mt-1 font-medium tabular-nums text-gray-800 dark:text-dark-200">{{ status.length ?? '—' }}</dd></div>
                   <div><dt class="text-gray-500 dark:text-dark-400">turn-state</dt><dd class="mt-1 text-gray-800 dark:text-dark-200">{{ status.turn_state_present ? text.present : text.absent }}</dd></div>
                   <div><dt class="text-gray-500 dark:text-dark-400">Cookie</dt><dd class="mt-1 text-gray-800 dark:text-dark-200">{{ status.cookie_present ? text.present : text.absent }}</dd></div>
                 </dl>
-                <button type="button" class="btn btn-secondary mt-4 !px-3 !py-1.5 !text-xs" :disabled="busyModel !== '' || participationDisabled || !participation.enabled || participation.models[status.model] !== true || !status.harvest_enabled" @click="harvestModel(status.model)">{{ busyModel === status.model ? text.running : text.manual }}</button>
+                <button type="button" class="btn btn-secondary mt-4 !px-3 !py-1.5 !text-xs" :disabled="busyModel !== '' || participationDisabled || status.harvest_build_supported === false || !participation.enabled || participation.models[status.model] !== true || !status.harvest_enabled" @click="harvestModel(status.model)">{{ busyModel === status.model ? text.running : text.manual }}</button>
               </article>
             </div>
           </section>
@@ -136,13 +136,14 @@ const text = computed(() => locale.value.startsWith('zh') ? {
   participationHint: '账号和模型默认都不参与打票。可以先选好模型，再开启「此账号参与打票」；切换即保存。关闭账号会保留模型选择，不参与的账号或模型不受无票限制。',
   savingParticipation: '正在保存参与设置…', participationSaved: '参与设置已保存', participationRefreshError: '参与设置已保存，但账号详情刷新失败，请点击刷新重试。',
   harvestActive: '运行状态：已允许打票', harvestInactive: '运行状态：当前未允许打票',
+  accountOff: '此账号未启用打票参与。', modelOff: '此模型未启用打票参与。',
   credentialsChanged: 'turn-state 与 __oailb 同时变化', legacyStateChanged: '旧规则：turn-state 变化',
   ready: '可用', missing: '无票', paused: '暂停', manual: '手动打票', running: '运行中…',
   attemptsDesc: '成功、未命中与执行错误只在这里展示，不代表当前票失效。', invalidationsDesc: '新版仅在已携带票据的请求中，turn-state 与 __oailb 同时变化时记录失效。旧版仅比较 turn-state；两类记录均不表示推算的 TTL 到期。',
   filter: '结果', model: '模型', all: '全部结果', success: '打票成功', failure: '失败与错误', invalidation: '票据失效', allModels: '全部模型',
   loading: '正在加载…', empty: '没有符合条件的记录（最多保留 90 天）', records: '条记录', legacy: '旧版长度校验',
   details: '流水详情', upstreamErrorDetails: '上游错误详情', copy: '复制', notCarried: '未携带', notReturned: '上游未返回',
-  error: '操作失败'
+  error: '操作失败', buildDisabled: '当前服务版本不提供打票功能。指纹校验和普通转发不受影响。'
 } : {
   title: 'Ticket center', retention: 'Records retained for 90 days · credentials visible to admins only', refresh: 'Refresh', close: 'Close',
   available: 'Ready / models', fingerprint: 'Fingerprint version', updateBank: 'Verify & update', fingerprintSourceUnavailable: 'Fingerprint source is temporarily unavailable. The current version was kept; try again later.', fingerprintSourceIncompatible: 'The fingerprint source format is incompatible with this server. The current version was kept.', tabs: 'Ticket center navigation',
@@ -152,13 +153,14 @@ const text = computed(() => locale.value.startsWith('zh') ? {
   participationHint: 'Accounts and models are off by default. Select models first, then enable this account. Changes save immediately. Turning the account off keeps its model choices. Missing-ticket restrictions do not apply to accounts or models that are off.',
   savingParticipation: 'Saving participation…', participationSaved: 'Participation saved', participationRefreshError: 'Participation was saved, but account details could not be refreshed. Select Refresh to retry.',
   harvestActive: 'Runtime: harvesting allowed', harvestInactive: 'Runtime: harvesting currently disabled',
+  accountOff: 'Ticket harvesting is not enabled for this account.', modelOff: 'Ticket harvesting is not enabled for this model.',
   credentialsChanged: 'Both turn-state and __oailb changed', legacyStateChanged: 'Legacy rule: turn-state changed',
   ready: 'Ready', missing: 'Missing', paused: 'Paused', manual: 'Harvest', running: 'Running…',
   attemptsDesc: 'Success, misses and errors are shown here; failed attempts do not mean the current ticket is invalid.', invalidationsDesc: 'New events require both turn-state and __oailb to change on a request carrying a saved ticket. Legacy events only compared turn-state. Neither is an inferred TTL expiry.',
   filter: 'Result', model: 'Model', all: 'All results', success: 'Success', failure: 'Failures & errors', invalidation: 'Invalidation', allModels: 'All models',
   loading: 'Loading…', empty: 'No matching records (90-day retention)', records: 'records', legacy: 'Legacy length check',
   details: 'Event details', upstreamErrorDetails: 'Upstream error details', copy: 'Copy', notCarried: 'Not carried', notReturned: 'Not returned by upstream',
-  error: 'Operation failed'
+  error: 'Operation failed', buildDisabled: 'This server build does not support ticket harvesting. Fingerprint checks and ordinary forwarding are unaffected.'
 })
 type Tab = 'tickets' | 'attempts' | 'invalidations'
 const activeTab = ref<Tab>('tickets')
@@ -229,6 +231,7 @@ function kindLabel(kind: string) { return kind === 'success' ? text.value.succes
 function reasonLabel(reason?: string) {
   if (reason === 'upstream_turn_state_and_oailb_changed') return text.value.credentialsChanged
   if (reason === 'upstream_new_turn_state') return text.value.legacyStateChanged
+  if (reason === 'CODEX_TICKET_BUILD_DISABLED') return text.value.buildDisabled
   return reason || ''
 }
 function eventSummary(event: tickets.TicketEvent) {
@@ -382,7 +385,14 @@ async function harvestModel(model: string) {
     if (!isCurrentAccount(session, id)) return
     await reload()
     if (isCurrentAccount(session, id) && attempt.outcome !== 'success') error.value = attempt.reason_code || attempt.outcome
-  } catch (cause) { if (isCurrentAccount(session, id)) error.value = extractApiErrorMessage(cause, text.value.error) }
+  } catch (cause) {
+    if (isCurrentAccount(session, id)) {
+      const code = extractApiErrorCode(cause)
+      error.value = code === 'CODEX_TICKET_BUILD_DISABLED'
+        ? text.value.buildDisabled
+        : extractApiErrorMessage(cause, text.value.error)
+    }
+  }
   finally { if (isCurrentAccount(session, id)) busyModel.value = '' }
 }
 async function openDetail(event: tickets.TicketEvent) {

@@ -15,7 +15,7 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: ref('zh-CN'), t: (key: st
 
 const account = {
   id: 19, name: 'GPT Account', platform: 'openai', type: 'oauth',
-  codex_turn_tickets: [{ model: 'gpt-5.6-sol', ready: true, length: 292, turn_state_present: true, cookie_present: false, harvest_enabled: true }]
+  codex_turn_tickets: [{ model: 'gpt-5.6-sol', ready: true, length: 292, turn_state_present: true, cookie_present: false, harvest_enabled: true, harvest_build_supported: true, harvest_account_enabled: true, harvest_model_enabled: true }]
 } as Account
 const attempt = { id: 1, model: 'gpt-5.6-sol', occurred_at: '2026-09-22T08:00:00Z', kind: 'miss', reason_code: 'fingerprint_mismatch' }
 const expired = { id: 2, model: 'gpt-5.6-sol', occurred_at: '2026-09-22T09:00:00Z', kind: 'invalidation', reason_code: 'upstream_new_turn_state' }
@@ -71,6 +71,32 @@ describe('Codex ticket dashboard', () => {
     await flushPromises()
     expect(invalidation).toHaveBeenCalledWith(19, 2)
     expect(wrapper.text()).toContain('old-secret')
+    wrapper.unmount()
+  })
+
+  it('explains that harvesting is unavailable in this build and disables the action', async () => {
+    const disabled = {
+      ...account,
+      extra: {
+        codex_ticket_harvest_enabled: true,
+        codex_ticket_harvest_models: { 'gpt-5.6-sol': true }
+      },
+      codex_turn_tickets: [{
+        model: 'gpt-5.6-sol', ready: false, length: 0,
+        turn_state_present: false, cookie_present: false,
+        // Even a stale positive status must not enable an unsupported action.
+        harvest_enabled: true, harvest_build_supported: false,
+        harvest_account_enabled: true, harvest_model_enabled: true
+      }]
+    } as Account
+    getById.mockResolvedValue(disabled)
+    const wrapper = mountDashboard(disabled)
+    await flushPromises()
+    expect(wrapper.text()).toContain('当前服务版本不提供打票功能')
+    const button = wrapper.findAll('button').find(item => item.text() === '手动打票')
+    expect(button).toBeDefined()
+    expect((button!.element as HTMLButtonElement).disabled).toBe(true)
+    expect(harvest).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

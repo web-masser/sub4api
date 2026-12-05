@@ -16,11 +16,17 @@ import (
 type modelTraceUpdateRepoStub struct {
 	SettingRepository
 	setCalls int
+	value    string
 }
 
-func (r *modelTraceUpdateRepoStub) Set(context.Context, string, string) error {
+func (r *modelTraceUpdateRepoStub) Set(_ context.Context, _, value string) error {
 	r.setCalls++
+	r.value = value
 	return nil
+}
+
+func (r *modelTraceUpdateRepoStub) GetValue(context.Context, string) (string, error) {
+	return r.value, nil
 }
 
 func TestModelTraceGPTReferenceParity(t *testing.T) {
@@ -74,7 +80,13 @@ func TestRefreshModelTraceBankKeepsCurrentBankWhenSourceFails(t *testing.T) {
 	}{
 		{
 			name:       "unsupported upstream schema",
-			rawBody:    `{"schema":"absolute-dominance-v6-bank","models":[]}`,
+			rawBody:    `{"schema":"unknown-future-bank","models":[]}`,
+			statusCode: http.StatusOK,
+			wantErr:    ErrModelTraceFingerprintSourceIncompatible,
+		},
+		{
+			name:       "incomplete V6 must not replace the working bank",
+			rawBody:    `{"schema":"absolute-dominance-v6-bank","models":[{"id":"a"},{"id":"b"}],"v6_portable":{"schema":"absolute_dominance_v6.portable.1","M":2,"present_sources":["a","b"]}}`,
 			statusCode: http.StatusOK,
 			wantErr:    ErrModelTraceFingerprintSourceIncompatible,
 		},
@@ -91,8 +103,8 @@ func TestRefreshModelTraceBankKeepsCurrentBankWhenSourceFails(t *testing.T) {
 			settings := NewSettingService(repo, nil)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/commits/main":
-					_, _ = fmt.Fprintf(w, `{"sha":%q}`, latestCommit)
+				case "/git/ref/heads/main":
+					_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, latestCommit)
 				case "/raw/" + latestCommit + "/data/unified_bank.json":
 					w.WriteHeader(test.statusCode)
 					_, _ = io.WriteString(w, test.rawBody)
@@ -102,7 +114,7 @@ func TestRefreshModelTraceBankKeepsCurrentBankWhenSourceFails(t *testing.T) {
 			}))
 			defer server.Close()
 
-			_, err := settings.refreshModelTraceBank(context.Background(), server.URL+"/commits/main", server.URL+"/raw/", server.Client())
+			_, err := settings.refreshModelTraceBank(context.Background(), server.URL+"/git/ref/heads/main", server.URL+"/raw/", server.Client())
 			require.ErrorIs(t, err, test.wantErr)
 			require.Equal(t, modelTraceFallbackCommit, ModelTraceBankCommit())
 			require.Zero(t, repo.setCalls)

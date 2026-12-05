@@ -23,6 +23,12 @@ var (
 	ErrCodexTicketRateLimited = errors.New("account or model is rate limited")
 )
 
+// CodexTicketHarvestSupportedByBuild is a build capability, independent of
+// saved settings, account eligibility, and the fingerprint bank version.
+func CodexTicketHarvestSupportedByBuild() bool { return !disableSessionTickets }
+
+var ErrCodexTicketBuildDisabled = errors.New("this server build does not support ticket harvesting")
+
 const codexTicketAccountEnabledKey = "codex_ticket_harvest_enabled"
 const codexTicketModelsEnabledKey = "codex_ticket_harvest_models"
 
@@ -147,7 +153,7 @@ func (s *OpenAIGatewayService) codexTicketAutomaticDue(account *Account, model s
 }
 
 func (s *OpenAIGatewayService) runCodexTicketAttempt(ctx context.Context, account *Account, model, trigger string) (CodexTicketHarvestResult, error) {
-	return s.runCodexTicketAttemptWithChallengeGenerator(ctx, account, model, trigger, NewModelTraceChallenge)
+	return s.runCodexTicketAttemptWithChallengeGenerator(ctx, account, model, trigger, NewModelTraceDiagnosticChallenge)
 }
 
 func (s *OpenAIGatewayService) runCodexTicketAttemptWithChallengeGenerator(ctx context.Context, account *Account, model, trigger string, generateChallenge func() (ModelTraceChallenge, error)) (result CodexTicketHarvestResult, err error) {
@@ -181,9 +187,9 @@ func (s *OpenAIGatewayService) runCodexTicketAttemptWithChallengeGenerator(ctx c
 	start := time.Now()
 	a := &result.CodexTicketAttempt
 	a.AccountID, a.Model, a.Trigger = account.ID, model, trigger
-	a.VerificationMethod, a.FingerprintCommit = "modeltrace_v1", ModelTraceBankCommit()
-	if isModelTraceGPT62Group(model) {
-		a.FingerprintCommit = modelTraceGPT62Commit
+	snapshot, bankErr := modelTraceBankForModel(model, nil)
+	if bankErr == nil {
+		a.VerificationMethod, a.FingerprintCommit = modelTraceVerificationMethodForBank(snapshot.bank), snapshot.commit
 	}
 	defer func() {
 		a.OccurredAt = time.Now()
@@ -205,6 +211,10 @@ func (s *OpenAIGatewayService) runCodexTicketAttemptWithChallengeGenerator(ctx c
 		}
 
 	}()
+	if bankErr != nil {
+		a.Outcome, a.ReasonCode = "error", "fingerprint_scoring_failed"
+		return result, nil
+	}
 	ctx, err = s.PrepareCodexProbeContext(ctx)
 	if err != nil {
 		a.Outcome, a.ReasonCode = "error", "template_unavailable"
@@ -235,6 +245,12 @@ func (s *OpenAIGatewayService) runCodexTicketAttemptWithChallengeGenerator(ctx c
 		a.Outcome, a.ReasonCode = "error", "challenge_generation_failed"
 		return result, nil
 	}
+	// The V6 challenge pins the exact immutable bank used to construct it. If
+	// the admin refreshes during the request, never score with a different bank.
+	if challenge.snapshot != nil && challenge.snapshot.bank.v6 != nil {
+		snapshot = challenge.snapshot
+		a.VerificationMethod, a.FingerprintCommit = modelTraceVerificationMethodForBank(snapshot.bank), snapshot.commit
+	}
 	a.ChallengeExpectedCount = new(challenge.ExpectedCount)
 	probe, probeErr := s.fireOpenAICodexTicketProbe(ctx, account, token, model, proxyURL,
 		challenge, time.Duration(cfg.HarvestAttemptTimeoutSeconds)*time.Second)
@@ -264,14 +280,18 @@ func (s *OpenAIGatewayService) runCodexTicketAttemptWithChallengeGenerator(ctx c
 		a.Outcome, a.ReasonCode = "miss", "http_status"
 		return result, nil
 	}
-	prediction, snapshot, predictErr := modelTracePredictForModel(model, probe.output, challenge.ExpectedCount)
-	if snapshot != nil {
-		a.FingerprintCommit = snapshot.commit
-	}
+	prediction, predictErr := snapshot.predict(probe.output, challenge.ExpectedCount)
 	count := prediction.ParsedCount
 	a.ParsedNumberCount = &count
 	if predictErr != nil {
 		a.Outcome, a.ReasonCode = "miss", "insufficient_numbers"
+		if !errors.Is(predictErr, errModelTraceInsufficientNumbers) {
+			a.Outcome, a.ReasonCode = "error", "fingerprint_scoring_failed"
+		}
+		return result, nil
+	}
+	if prediction.RejectReason != "" {
+		a.Outcome, a.ReasonCode = "miss", "fingerprint_"+prediction.RejectReason
 		return result, nil
 	}
 	a.FingerprintPredictedModel = prediction.Model
@@ -289,7 +309,7 @@ func (s *OpenAIGatewayService) runCodexTicketAttemptWithChallengeGenerator(ctx c
 	now := time.Now()
 	generation := uuid.NewString()
 	ticket := &openAICodexTicket{AccountID: account.ID, Model: model, State: state, Length: len(state),
-		GenerationID: generation, VerificationMethod: "modeltrace_v1", FingerprintCommit: snapshot.commit,
+		GenerationID: generation, VerificationMethod: modelTraceVerificationMethodForBank(snapshot.bank), FingerprintCommit: snapshot.commit,
 		CapturedAt: now, Attempts: 1, HTTPStatus: status, Cookie: cookie}
 	if err := s.storeOpenAICodexTicket(ctx, account, ticket); err != nil {
 		a.Outcome, a.ReasonCode = "error", "persistence"
@@ -308,6 +328,9 @@ func (s *OpenAIGatewayService) runCodexTicketAttemptWithChallengeGenerator(ctx c
 
 func (s *OpenAIGatewayService) ManualCodexTicketHarvest(ctx context.Context, accountID int64, model string) (CodexTicketHarvestResult, error) {
 	var empty CodexTicketHarvestResult
+	if !CodexTicketHarvestSupportedByBuild() {
+		return empty, ErrCodexTicketBuildDisabled
+	}
 	if !s.codexTicketSupportedModel(model) {
 		return empty, ErrCodexTicketModel
 	}

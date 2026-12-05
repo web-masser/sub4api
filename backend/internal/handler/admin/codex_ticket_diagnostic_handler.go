@@ -26,7 +26,7 @@ type codexDiagnosticItem struct {
 }
 
 func (h *AccountHandler) DiagnoseCodexModels(c *gin.Context) {
-	h.diagnoseCodexModels(c, service.NewModelTraceChallenge)
+	h.diagnoseCodexModels(c, service.NewModelTraceDiagnosticChallenge)
 }
 
 // diagnoseCodexModels 用目标账号自身的上游凭据逐个模型打探测，不再要求用户

@@ -420,52 +420,7 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 
 // BuildAccountCredentials builds credentials map from token info
 func (s *OpenAIOAuthService) BuildAccountCredentials(tokenInfo *OpenAITokenInfo) map[string]any {
-	creds := make(map[string]any)
-	if strings.TrimSpace(tokenInfo.AccessToken) != "" {
-		creds["access_token"] = tokenInfo.AccessToken
-	}
-	if tokenInfo.ExpiresAt > 0 {
-		creds["expires_at"] = time.Unix(tokenInfo.ExpiresAt, 0).Format(time.RFC3339)
-	}
-	// 仅在刷新响应返回了新的 refresh_token 时才更新，防止用空值覆盖已有令牌
-	if strings.TrimSpace(tokenInfo.RefreshToken) != "" {
-		creds["refresh_token"] = tokenInfo.RefreshToken
-	}
-
-	if tokenInfo.IDToken != "" {
-		creds["id_token"] = tokenInfo.IDToken
-	}
-	if tokenInfo.Email != "" {
-		creds["email"] = tokenInfo.Email
-	}
-	if tokenInfo.ChatGPTAccountID != "" {
-		creds["chatgpt_account_id"] = tokenInfo.ChatGPTAccountID
-	}
-	if tokenInfo.ChatGPTUserID != "" {
-		creds["chatgpt_user_id"] = tokenInfo.ChatGPTUserID
-	}
-	if tokenInfo.OrganizationID != "" {
-		creds["organization_id"] = tokenInfo.OrganizationID
-	}
-	if tokenInfo.PlanType != "" {
-		creds["plan_type"] = tokenInfo.PlanType
-	}
-	if tokenInfo.SubscriptionExpiresAt != "" {
-		creds["subscription_expires_at"] = tokenInfo.SubscriptionExpiresAt
-	}
-	if strings.TrimSpace(tokenInfo.ClientID) != "" {
-		creds["client_id"] = strings.TrimSpace(tokenInfo.ClientID)
-	}
-	if tokenInfo.AuthMode == OpenAIAuthModePersonalAccessToken {
-		creds[openAIAuthModeCredentialKey] = OpenAIAuthModePersonalAccessToken
-		creds[openAIAuthModeLegacyCredentialKey] = "personal_access_token"
-		creds["token_type"] = "Bearer"
-		creds["chatgpt_account_is_fedramp"] = tokenInfo.ChatGPTAccountFedRAMP
-	} else if tokenInfo.ChatGPTAccountFedRAMP {
-		creds["chatgpt_account_is_fedramp"] = true
-	}
-
-	return NormalizeOpenAIPersonalAccessTokenCredentials(nil, tokenInfo, creds)
+	return BuildOpenAIAccountCredentials(tokenInfo)
 }
 
 // Stop stops the session store cleanup goroutine

@@ -123,21 +123,24 @@ func (s *OpenAIGatewayService) openAICodexTicketGatedModel(model string) bool {
 
 // OpenAICodexTicketStatus 是给管理端看的门票摘要，不含 state blob。
 type OpenAICodexTicketStatus struct {
-	Model                string     `json:"model"`
-	Length               int        `json:"length"`
-	CapturedAt           *time.Time `json:"captured_at,omitempty"`
-	TurnStatePresent     bool       `json:"turn_state_present"`
-	CookiePresent        bool       `json:"cookie_present"`
-	FingerprintCommit    string     `json:"fingerprint_commit,omitempty"`
-	Ready                bool       `json:"ready"`
-	RemainingSeconds     int64      `json:"remaining_seconds"`
-	Blocked              bool       `json:"blocked"`
-	ExpiresAt            *time.Time `json:"expires_at,omitempty"`
-	ExpectedTicketLength int        `json:"expected_ticket_length"`
-	HarvestPaused        bool       `json:"harvest_paused"`
-	HarvestEnabled       bool       `json:"harvest_enabled"`
-	QuotaResetAt         *time.Time `json:"quota_reset_at,omitempty"`
-	HarvestResumeAt      *time.Time `json:"harvest_resume_at,omitempty"`
+	Model                 string     `json:"model"`
+	Length                int        `json:"length"`
+	CapturedAt            *time.Time `json:"captured_at,omitempty"`
+	TurnStatePresent      bool       `json:"turn_state_present"`
+	CookiePresent         bool       `json:"cookie_present"`
+	FingerprintCommit     string     `json:"fingerprint_commit,omitempty"`
+	Ready                 bool       `json:"ready"`
+	RemainingSeconds      int64      `json:"remaining_seconds"`
+	Blocked               bool       `json:"blocked"`
+	ExpiresAt             *time.Time `json:"expires_at,omitempty"`
+	ExpectedTicketLength  int        `json:"expected_ticket_length"`
+	HarvestPaused         bool       `json:"harvest_paused"`
+	HarvestEnabled        bool       `json:"harvest_enabled"`
+	HarvestBuildSupported bool       `json:"harvest_build_supported"`
+	HarvestAccountEnabled bool       `json:"harvest_account_enabled"`
+	HarvestModelEnabled   bool       `json:"harvest_model_enabled"`
+	QuotaResetAt          *time.Time `json:"quota_reset_at,omitempty"`
+	HarvestResumeAt       *time.Time `json:"harvest_resume_at,omitempty"`
 	// ReusingExpired 为 true 表示当前请求正沿用已过期的上次票据（有效期已过但策略允许兜底）。
 	ReusingExpired bool `json:"reusing_expired,omitempty"`
 }
@@ -151,9 +154,28 @@ func OpenAICodexTicketStatuses(account *Account, cfg config.OpenAICodexTicketCon
 		return nil
 	}
 	quota := openAICodexTicketQuota(account, now)
+	buildSupported := CodexTicketHarvestSupportedByBuild()
+	cfg.Enabled = cfg.Enabled && buildSupported
 	out := make([]OpenAICodexTicketStatus, 0, len(models))
 	for _, model := range models {
-		status := OpenAICodexTicketStatus{Model: model, HarvestPaused: openAICodexTicketHarvestLimited(account, model, now), QuotaResetAt: quota.resetAt, HarvestResumeAt: quota.resumeAt, HarvestEnabled: cfg.Enabled && account.Status == StatusActive && CodexTicketHarvestEnabled(account, model)}
+		accountEnabled := account.Status == StatusActive && account.Extra[codexTicketAccountEnabledKey] == true
+		modelsValue, modelsSet := account.Extra[codexTicketModelsEnabledKey].(map[string]any)
+		if !modelsSet {
+			modelsValue = nil
+		}
+		modelEnabled := false
+		if modelsValue != nil {
+			modelEnabled = modelsValue[model] == true
+		} else if values, ok := account.Extra[codexTicketModelsEnabledKey].(map[string]bool); ok {
+			modelEnabled = values[model]
+		}
+		status := OpenAICodexTicketStatus{
+			Model: model, HarvestPaused: openAICodexTicketHarvestLimited(account, model, now),
+			QuotaResetAt: quota.resetAt, HarvestResumeAt: quota.resumeAt,
+			HarvestBuildSupported: buildSupported, HarvestAccountEnabled: accountEnabled,
+			HarvestModelEnabled: modelEnabled,
+			HarvestEnabled:      cfg.Enabled && account.Status == StatusActive && CodexTicketHarvestEnabled(account, model),
+		}
 		var ticket *openAICodexTicket
 		if account.Extra != nil {
 			ticket = parseOpenAICodexTicketFromAny(account.ID, model, account.Extra[openAICodexTicketExtraKey(model)])
@@ -177,7 +199,7 @@ func (s *OpenAIGatewayService) openAICodexTicketEnabled() bool {
 }
 
 func (s *OpenAIGatewayService) openAICodexTicketEnabledContext(ctx context.Context) bool {
-	if s == nil {
+	if disableSessionTickets || s == nil {
 		return false
 	}
 	fallback := s.cfg != nil && s.cfg.Gateway.OpenAICodexTicket.Enabled
@@ -189,7 +211,9 @@ func (s *OpenAIGatewayService) openAICodexTicketEnabledContext(ctx context.Conte
 
 // structurallyValid 只校验票据形状（长度规则与 gAAAAA 前缀），不看有效期。
 func (t *openAICodexTicket) structurallyValid(_ int) bool {
-	return t != nil && t.GenerationID != "" && t.VerificationMethod == "modeltrace_v1" && t.FingerprintCommit != "" && (strings.TrimSpace(t.State) != "" || strings.TrimSpace(t.Cookie) != "")
+	return !disableSessionTickets && t != nil && t.GenerationID != "" &&
+		(t.VerificationMethod == "modeltrace_v1" || t.VerificationMethod == "modeltrace_v6") &&
+		t.FingerprintCommit != "" && (strings.TrimSpace(t.State) != "" || strings.TrimSpace(t.Cookie) != "")
 }
 
 func (t *openAICodexTicket) usable(_ time.Time, _ int, _ bool, _ time.Duration) bool {
@@ -638,11 +662,9 @@ func (s *OpenAIGatewayService) openAICodexTicketHarvestLoop(ctx context.Context)
 		case <-timer.C:
 			if s.settingService != nil && time.Since(lastBankCheck) >= time.Hour {
 				lastBankCheck = time.Now()
-				updateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				if _, err := s.settingService.RefreshModelTraceBank(updateCtx); err != nil && ctx.Err() == nil {
+				if _, err := s.settingService.RefreshModelTraceBank(ctx); err != nil && ctx.Err() == nil {
 					logger.L().Warn("ModelTrace fingerprint update failed; retaining last good version", zap.Error(err))
 				}
-				cancel()
 			}
 			if s.openaiCodexTicketHistory != nil && time.Since(lastCleanup) >= time.Hour {
 				lastCleanup = time.Now()

@@ -168,6 +168,23 @@ describe('Codex diagnostic modal', () => {
     wrapper.unmount()
   })
 
+  it('does not present a rejected V6 candidate as an attributed model', async () => {
+    diagnose.mockResolvedValueOnce({ items: [{
+      model: 'gpt-5.6-sol', status: 'uncertain', reason: 'insufficient_margin_over_rival',
+      predicted_model: 'gpt-5.6-sol', probability: 0.56, fingerprint_commit: 'v6-bank'
+    }] })
+    const wrapper = mountModal()
+    await flushPromises()
+    await configure(wrapper, ['gpt-5.6-sol']).runDiagnostic()
+    await flushPromises()
+    const row = wrapper.get('[data-model="gpt-5.6-sol"]')
+    expect(row.attributes('data-status')).toBe('uncertain')
+    await row.get('button[aria-expanded]').trigger('click')
+    expect(row.get('dl').text()).toContain('首选候选模型（未确认）')
+    expect(row.get('dl').text()).toContain('前两个候选模型的得分太接近')
+    wrapper.unmount()
+  })
+
   it('labels a shared fingerprint match and preserves the actual predicted model', async () => {
     fingerprint.mockResolvedValue({ commit: 'abc123', models: ['gpt-6.1-sol', 'gpt-6-astra'] })
     diagnose.mockResolvedValue({ items: [{

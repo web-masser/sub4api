@@ -122,6 +122,72 @@ func TestCodexTicketChallengeRequestHistoryAndPredictionAgree(t *testing.T) {
 	}
 }
 
+func TestCodexTicketV6HarvestRequiresAcceptedAttribution(t *testing.T) {
+	const commit = "09a0ae5009d943aa6cb5dd3c914b83b7e70826ac"
+	require.True(t, CodexTicketHarvestSupportedByBuild(), "the standard Windows distribution must retain ticket harvesting")
+	path := os.Getenv("MODELTRACE_V6_REFERENCE_BANK")
+	if path == "" {
+		t.Skip("set MODELTRACE_V6_REFERENCE_BANK to the upstream V6 bank fixture")
+	}
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	bank, err := parseModelTraceBank(raw)
+	require.NoError(t, err)
+	require.NotNil(t, bank.v6)
+	previous := modelTraceActive.Swap(&modelTraceVersion{bank: bank, commit: commit})
+	t.Cleanup(func() { modelTraceActive.Store(previous) })
+
+	t.Run("accepted single response issues a V6 ticket", func(t *testing.T) {
+		output, expected := referenceSampleText(t, "gpt-6.2-astra")
+		upstream := &codexTicketFuncUpstream{do: func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.Equal(t, "gpt-6.2-astra", gjson.GetBytes(body, "model").String())
+			require.Contains(t, gjson.GetBytes(body, "input.4.content.0.text").String(), "个")
+			response := challengeHarvestResponse(t, output)
+			response.Header.Set(openAICodexTurnStateHeader, fakeCodexTicketState(expected))
+			return response, nil
+		}}
+		svc, account, history := challengeHarvestService(t, upstream)
+		result, err := svc.runCodexTicketAttempt(context.Background(), account, "gpt-6.2-astra", "manual")
+		require.NoError(t, err)
+		require.Equal(t, "success", result.Outcome, result.ReasonCode)
+		require.Equal(t, "modeltrace_v6", result.VerificationMethod)
+		require.Equal(t, commit, result.FingerprintCommit)
+		require.Equal(t, "gpt-6.2-astra", result.FingerprintPredictedModel)
+		require.Len(t, history.attempts, 1)
+		ticket := svc.lookupOpenAICodexTicket(account, "gpt-6.2-astra")
+		require.NotNil(t, ticket)
+		require.True(t, ticket.structurallyValid(0))
+		require.Equal(t, "modeltrace_v6", ticket.VerificationMethod)
+		require.Equal(t, commit, ticket.FingerprintCommit)
+	})
+
+	t.Run("explicit V6 rejection never creates or reports a model ticket", func(t *testing.T) {
+		output, expected := referenceSampleText(t, "gpt-6-astra")
+		challenge := ModelTraceChallenge{Prompt: "one-response V6 ticket check", ExpectedCount: expected, snapshot: modelTraceActive.Load()}
+		upstream := &codexTicketFuncUpstream{do: func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.Equal(t, "gpt-6-astra", gjson.GetBytes(body, "model").String())
+			response := challengeHarvestResponse(t, output)
+			response.Header.Set(openAICodexTurnStateHeader, fakeCodexTicketState(expected))
+			return response, nil
+		}}
+		svc, account, history := challengeHarvestService(t, upstream)
+		result, err := svc.runCodexTicketAttemptWithChallengeGenerator(context.Background(), account, "gpt-6-astra", "manual",
+			func() (ModelTraceChallenge, error) { return challenge, nil })
+		require.NoError(t, err)
+		require.Equal(t, "miss", result.Outcome)
+		require.Equal(t, "fingerprint_insufficient_margin_over_rival", result.ReasonCode)
+		require.Equal(t, commit, result.FingerprintCommit)
+		require.Nil(t, result.FingerprintMatched)
+		require.Len(t, history.attempts, 1)
+		require.Equal(t, result.ReasonCode, history.attempts[0].ReasonCode)
+		require.Nil(t, svc.lookupOpenAICodexTicket(account, "gpt-6-astra"))
+	})
+}
+
 func TestCodexTicketChallengeUsesSelectedCountForMinimumOutput(t *testing.T) {
 	// 170 numbers meet ceil(292 * .55), but not ceil(332 * .55).
 	for _, count := range []int{292, 332} {

@@ -112,20 +112,28 @@ type CodexDiagnosticVerdict struct {
 //
 // Preserve the predicted class so a group match does not imply exact identity.
 func EvaluateCodexDiagnostic(model, output string, challenge ModelTraceChallenge) CodexDiagnosticVerdict {
-	prediction, snapshot, err := modelTracePredictForModel(model, output, challenge.ExpectedCount)
+	prediction, snapshot, err := challenge.predictForModel(model, output)
 	verdict := CodexDiagnosticVerdict{Status: "failed", Reason: "insufficient_numbers", ParsedCount: prediction.ParsedCount}
 	if snapshot != nil {
 		verdict.FingerprintCommit = snapshot.commit
 	}
 	if err != nil {
+		if !errors.Is(err, errModelTraceInsufficientNumbers) {
+			verdict.Reason = "fingerprint_scoring_failed"
+		}
 		return verdict
 	}
 	verdict.PredictedModel = prediction.Model
 	verdict.Probability = prediction.Probability
+	if prediction.RejectReason != "" {
+		verdict.Status = "uncertain"
+		verdict.Reason = prediction.RejectReason
+		return verdict
+	}
 	if snapshot.bank.fingerprintMatches(model, prediction.Model) {
 		verdict.Status = "normal"
 		verdict.Reason = ""
-		if prediction.Model != model || isModelTraceGPT62Group(model) {
+		if prediction.Model != model || (snapshot.bank.v6 == nil && isModelTraceGPT62Group(model)) {
 			verdict.Reason = "shared_fingerprint_match"
 		}
 		return verdict

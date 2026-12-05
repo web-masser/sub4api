@@ -16,6 +16,8 @@ import (
 const modelTraceFallbackCommit = "55a2e4a55170423b484d701e9a82ab62b268c811"
 const modelTraceGPT62Commit = "70159b7536a2ceb55c478c8c9472da81d3627e59"
 const modelTraceDimension = 355
+const modelTraceV6BankSchema = "absolute-dominance-v6-bank"
+const modelTraceV6PortableSchema = "absolute_dominance_v6.portable.1"
 
 //go:embed modeltrace_unified_bank.json
 var embeddedModelTraceBank []byte
@@ -32,6 +34,7 @@ const (
 )
 
 var modelTraceNumbers = regexp.MustCompile(`[0-9]+`)
+var errModelTraceInsufficientNumbers = errors.New("insufficient_numbers")
 
 type modelTraceModel struct {
 	ID     string `json:"id"`
@@ -50,6 +53,7 @@ type modelTraceArtifact struct {
 type modelTraceBank struct {
 	Schema string            `json:"schema"`
 	Models []modelTraceModel `json:"models"`
+	v6     *modelTraceV6Scorer
 	Robust struct {
 		ModelOrder    []string           `json:"model_order"`
 		Hellinger     modelTraceArtifact `json:"hellinger"`
@@ -64,6 +68,8 @@ type ModelTracePrediction struct {
 	Model       string
 	Probability float64
 	ParsedCount int
+	// A rejected V6 candidate is not an attributed model.
+	RejectReason string
 }
 
 type modelTraceVersion struct {
@@ -90,11 +96,33 @@ var modelTraceGPT62Bank = sync.OnceValues(func() (*modelTraceVersion, error) {
 })
 
 func parseModelTraceBank(data []byte) (*modelTraceBank, error) {
-	var bank modelTraceBank
-	if err := json.Unmarshal(data, &bank); err != nil {
+	var envelope struct {
+		modelTraceBank
+		Portable json.RawMessage `json:"v6_portable"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return nil, err
 	}
-	if bank.Schema != "robust-number-fingerprint-bank" || len(bank.Models) == 0 || len(bank.Models) != len(bank.Robust.ModelOrder) {
+	// Return just the decoded snapshot; don't retain the raw multi-MB
+	// portable tensor JSON alongside the VM's decoded coefficients.
+	bank := envelope.modelTraceBank
+	switch bank.Schema {
+	case modelTraceV6BankSchema:
+		scorer, err := newModelTraceV6Scorer(envelope.Portable, bank.Models)
+		if err != nil {
+			return nil, err
+		}
+		bank.v6 = scorer
+		return &bank, nil
+	case "robust-number-fingerprint-bank":
+		return parseModelTraceLegacyBank(&bank)
+	default:
+		return nil, errors.New("invalid ModelTrace bank schema")
+	}
+}
+
+func parseModelTraceLegacyBank(bank *modelTraceBank) (*modelTraceBank, error) {
+	if len(bank.Models) == 0 || len(bank.Models) != len(bank.Robust.ModelOrder) {
 		return nil, errors.New("invalid ModelTrace bank schema")
 	}
 	for index, model := range bank.Models {
@@ -141,7 +169,7 @@ func parseModelTraceBank(data []byte) (*modelTraceBank, error) {
 	if len(bank.Robust.OrderedBlocks.EnvironmentCentroids) == 0 || bank.Calibration["1"].Beta <= 0 {
 		return nil, errors.New("missing ModelTrace calibration")
 	}
-	return &bank, nil
+	return bank, nil
 }
 
 func ModelTraceGPTModels() ([]string, error) {
@@ -201,7 +229,7 @@ func (bank *modelTraceBank) fingerprintModel(model string) string {
 }
 
 func (bank *modelTraceBank) fingerprintMatches(model, predicted string) bool {
-	if isModelTraceGPT62Group(model) {
+	if bank.v6 == nil && isModelTraceGPT62Group(model) {
 		return isModelTraceGPT62Group(predicted) && bank.fingerprintModel(predicted) == predicted
 	}
 	reference := bank.fingerprintModel(model)
@@ -229,6 +257,9 @@ func ModelTraceDiagnosticModels() ([]string, error) {
 		}
 		known[shared.model] = true
 		models = append(models, shared.model)
+	}
+	if snapshot.bank.v6 != nil {
+		return models, nil
 	}
 	if _, err := modelTraceGPT62Bank(); err != nil {
 		return nil, err
@@ -455,16 +486,26 @@ func modelTracePredictSnapshot(text string, expectedCount int) (ModelTracePredic
 }
 
 // Use the same snapshot for classification, group matching and provenance.
-func modelTracePredictForModel(model, text string, expectedCount int) (ModelTracePrediction, *modelTraceVersion, error) {
-	if !isModelTraceGPT62Group(model) {
-		return modelTracePredictSnapshot(text, expectedCount)
-	}
-	snapshot, err := modelTraceGPT62Bank()
+func (challenge ModelTraceChallenge) predictForModel(model, text string) (ModelTracePrediction, *modelTraceVersion, error) {
+	snapshot, err := modelTraceBankForModel(model, challenge.snapshot)
 	if err != nil {
 		return ModelTracePrediction{}, nil, err
 	}
-	prediction, err := snapshot.predict(text, expectedCount)
+	prediction, err := snapshot.predict(text, challenge.ExpectedCount)
 	return prediction, snapshot, err
+}
+
+func modelTraceBankForModel(model string, snapshot *modelTraceVersion) (*modelTraceVersion, error) {
+	if snapshot == nil {
+		var err error
+		if snapshot, err = currentModelTraceBank(); err != nil {
+			return nil, err
+		}
+	}
+	if snapshot.bank.v6 == nil && isModelTraceGPT62Group(model) {
+		return modelTraceGPT62Bank()
+	}
+	return snapshot, nil
 }
 
 func (snapshot *modelTraceVersion) predict(text string, expectedCount int) (ModelTracePrediction, error) {
@@ -475,7 +516,10 @@ func (snapshot *modelTraceVersion) predict(text string, expectedCount int) (Mode
 		minimum = max(minimum, int(math.Ceil(float64(expectedCount)*0.55)))
 	}
 	if len(numbers) < minimum {
-		return ModelTracePrediction{ParsedCount: len(numbers)}, errors.New("insufficient_numbers")
+		return ModelTracePrediction{ParsedCount: len(numbers)}, errModelTraceInsufficientNumbers
+	}
+	if bank.v6 != nil {
+		return bank.v6.predict(numbers)
 	}
 	scores := modelTraceScores(numbers, bank)
 	beta := bank.Calibration["1"].Beta
@@ -513,4 +557,11 @@ func ModelTraceBankCommit() string {
 		return ""
 	}
 	return snapshot.commit
+}
+
+func modelTraceVerificationMethodForBank(bank *modelTraceBank) string {
+	if bank != nil && bank.v6 != nil {
+		return "modeltrace_v6"
+	}
+	return "modeltrace_v1"
 }

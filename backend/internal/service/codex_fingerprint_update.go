@@ -13,8 +13,12 @@ import (
 )
 
 const modelTraceBankSettingKey = "codex_modeltrace_bank_v1"
-const modelTraceCommitEndpoint = "https://api.github.com/repos/xqy2006/ModelTrace/commits/main"
+const modelTraceCommitEndpoint = "https://api.github.com/repos/xqy2006/ModelTrace/git/ref/heads/main"
 const modelTraceRawEndpoint = "https://raw.githubusercontent.com/xqy2006/ModelTrace/"
+
+// A V6 bank is several MB. Bound the whole update, not each source request
+// to the old 20-second limit that cut off a valid download on slower links.
+const modelTraceRefreshTimeout = 2 * time.Minute
 
 var (
 	ErrModelTraceFingerprintSourceUnavailable  = errors.New("ModelTrace fingerprint source unavailable")
@@ -33,6 +37,10 @@ func (s *SettingService) LoadModelTraceBank(ctx context.Context) error {
 	if s == nil || s.settingRepo == nil {
 		return ErrSettingNotFound
 	}
+	// A cold V6 restore can take longer than a refresh. Publish these in order
+	// so an old persisted snapshot cannot overwrite a newly checked bank.
+	modelTraceUpdateMu.Lock()
+	defer modelTraceUpdateMu.Unlock()
 	raw, err := s.settingRepo.GetValue(ctx, modelTraceBankSettingKey)
 	if err != nil {
 		return err
@@ -56,9 +64,11 @@ func (s *SettingService) RefreshModelTraceBank(ctx context.Context) (string, err
 	if s == nil || s.settingRepo == nil {
 		return "", ErrSettingNotFound
 	}
+	ctx, cancel := context.WithTimeout(ctx, modelTraceRefreshTimeout)
+	defer cancel()
 	modelTraceUpdateMu.Lock()
 	defer modelTraceUpdateMu.Unlock()
-	return s.refreshModelTraceBank(ctx, modelTraceCommitEndpoint, modelTraceRawEndpoint, &http.Client{Timeout: 20 * time.Second})
+	return s.refreshModelTraceBank(ctx, modelTraceCommitEndpoint, modelTraceRawEndpoint, http.DefaultClient)
 }
 
 func (s *SettingService) refreshModelTraceBank(ctx context.Context, commitEndpoint, rawEndpoint string, client *http.Client) (string, error) {
@@ -89,13 +99,19 @@ func (s *SettingService) refreshModelTraceBank(ctx context.Context, commitEndpoi
 	if err != nil {
 		return "", err
 	}
-	var commit struct {
-		SHA string `json:"sha"`
+	// Fetch only the branch ref, not the full commit and its file patches.
+	var ref struct {
+		Ref    string `json:"ref"`
+		Object struct {
+			Type string `json:"type"`
+			SHA  string `json:"sha"`
+		} `json:"object"`
 	}
-	if err := json.Unmarshal(metadata, &commit); err != nil {
+	if err := json.Unmarshal(metadata, &ref); err != nil {
 		return "", fmt.Errorf("%w: decode commit metadata: %w", ErrModelTraceFingerprintSourceIncompatible, err)
 	}
-	if !modelTraceCommitPattern.MatchString(commit.SHA) {
+	commit := ref.Object
+	if ref.Ref != "refs/heads/main" || commit.Type != "commit" || !modelTraceCommitPattern.MatchString(commit.SHA) {
 		return "", fmt.Errorf("%w: invalid fingerprint source commit", ErrModelTraceFingerprintSourceIncompatible)
 	}
 	current, err := currentModelTraceBank()
@@ -109,6 +125,11 @@ func (s *SettingService) refreshModelTraceBank(ctx context.Context, commitEndpoi
 	bank, err := parseModelTraceBank(data)
 	if err != nil {
 		return "", fmt.Errorf("%w: parse fingerprint bank: %w", ErrModelTraceFingerprintSourceIncompatible, err)
+	}
+	// V6 parsing includes a scoring preflight. If the request was cancelled
+	// while it ran, leave both the stored and active versions intact.
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	saved, err := json.Marshal(modelTraceSavedBank{Commit: commit.SHA, Data: data})
 	if err != nil {

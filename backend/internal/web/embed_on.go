@@ -29,6 +29,23 @@ const (
 //go:embed all:dist
 var frontendFS embed.FS
 
+// Don't let a Windows file association choose the MIME type for an embedded
+// ES module, stylesheet or SVG. Browsers enforce these types under nosniff.
+func embeddedFileServer(files fs.FS) http.Handler {
+	server := http.FileServer(http.FS(files))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.ToLower(filepath.Ext(r.URL.Path)) {
+		case ".js", ".mjs":
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		case ".css":
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		case ".svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+		}
+		server.ServeHTTP(w, r)
+	})
+}
+
 // PublicSettingsProvider is an interface to fetch public settings
 type PublicSettingsProvider interface {
 	GetPublicSettingsForInjection(ctx context.Context) (any, error)
@@ -68,7 +85,7 @@ func NewFrontendServer(settingsProvider PublicSettingsProvider) (*FrontendServer
 
 	return &FrontendServer{
 		distFS:      distFS,
-		fileServer:  http.FileServer(http.FS(distFS)),
+		fileServer:  embeddedFileServer(distFS),
 		baseHTML:    baseHTML,
 		cache:       cache,
 		settings:    settingsProvider,
@@ -312,7 +329,7 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 	if err != nil {
 		panic("failed to get dist subdirectory: " + err.Error())
 	}
-	fileServer := http.FileServer(http.FS(distFS))
+	fileServer := embeddedFileServer(distFS)
 	overrideDir := filepath.Join("data", "public")
 
 	return func(c *gin.Context) {

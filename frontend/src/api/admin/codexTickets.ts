@@ -8,6 +8,9 @@ export type TicketStatus = NonNullable<Account['codex_turn_tickets']>[number] & 
   fingerprint_commit?: string
   harvest_enabled: boolean
   harvest_paused: boolean
+  harvest_account_enabled?: boolean
+  harvest_model_enabled?: boolean
+  harvest_build_supported?: boolean
 }
 
 export interface TicketEvent {
@@ -70,7 +73,8 @@ export async function fingerprint(): Promise<{ commit: string; models: string[] 
 }
 
 export async function refreshFingerprint(): Promise<{ commit: string; models: string[] }> {
-  const { data } = await apiClient.post('/admin/accounts/codex-ticket-fingerprint/refresh')
+  // The server allows two minutes for the ref, multi-MB bank and scoring preflight.
+  const { data } = await apiClient.post('/admin/accounts/codex-ticket-fingerprint/refresh', undefined, { timeout: 135000 })
   return data
 }
 

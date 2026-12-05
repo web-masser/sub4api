@@ -1,5 +1,14 @@
 export default {
     accounts: {
+      bulkSetAutoReauthConcurrency: {
+        title: 'Reauthorization concurrency',
+        hint: 'Limit how many account reauthorizations can run at the same time.',
+        label: 'Maximum concurrent requests',
+        invalid: 'Enter a positive whole number.',
+        loading: 'Loading the current setting…',
+        success: 'Concurrency limit saved: {count}.',
+        failed: 'Could not load or save the concurrency limit.'
+      },
       bps: {
         testInterrupted: 'The BPS test stream ended without a completion result.',
         riskTitle: "Account suspension risk",
@@ -86,6 +95,11 @@ export default {
         "templateInvalid": "The shared template is invalid. Correct it in system settings and retry.",
         "sharedFingerprintMatch": "Shared fingerprint match",
         "sharedFingerprintHint": "The response matches the shared fingerprint group. The fingerprint cannot distinguish models within the group.",
+        "outsideLibrary": "The response may come from a model outside the fingerprint bank. Attribution is uncertain.",
+        "topCandidate": "Top candidate (not attributed)",
+        "insufficientMargin": "The two leading candidates are too close to distinguish reliably.",
+        "belowProbabilityFloor": "Even the leading candidate did not meet the confidence required for attribution.",
+        "scoringFailed": "Fingerprint scoring could not finish. Retry the check; this result does not indicate degradation.",
         "failureHint": "A request failure does not imply model degradation. Repeat uncertain or potentially degraded results to confirm.",
         "missingResult": "No result was returned for this model",
         "close": "Close model degradation check",

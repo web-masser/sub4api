@@ -37,6 +37,8 @@ type OAuthResult struct {
 	AccessToken  string
 	RefreshToken string
 	Extra        map[string]any
+	TokenInfo    map[string]any
+	ClientID     string
 }
 
 // ---------------------------------------------------------------------------
@@ -565,6 +567,8 @@ func (s *Service) runReauthorizeWithProxyFallback(
 	result := OAuthResult{
 		AccessToken:  stringOrEmpty(tokens, "access_token"),
 		RefreshToken: stringOrEmpty(tokens, "refresh_token"),
+		TokenInfo:    tokens,
+		ClientID:     cfg.OAuthClientID,
 		Extra: map[string]any{
 			"access_token":         stringOrEmpty(tokens, "access_token"),
 			"refresh_token":        stringOrEmpty(tokens, "refresh_token"),

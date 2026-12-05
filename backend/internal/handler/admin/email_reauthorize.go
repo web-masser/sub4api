@@ -771,16 +771,12 @@ func (h *ReauthorizeHandler) createOpenAIAccountFromResult(ctx context.Context, 
 		name = "OpenAI OAuth Account"
 	}
 
-	creds := map[string]any{
-		"access_token": result.AccessToken,
-	}
-	if result.RefreshToken != "" {
-		creds["refresh_token"] = result.RefreshToken
-	}
+	creds := openaiOAuthCredentialsFromResult(nil, result)
 	if rec.Email != "" {
-		creds["email"] = rec.Email
+		if email, _ := creds["email"].(string); email == "" {
+			creds["email"] = rec.Email
+		}
 	}
-	creds = service.SanitizeStoredCredentials(service.PlatformOpenAI, creds)
 
 	extra := map[string]any{
 		"email":                rec.Email,
