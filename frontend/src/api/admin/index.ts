@@ -147,5 +147,7 @@ export type {
   EmailRecord,
   EmailListResponse,
   EmailImportResponse,
-  EmailRefreshAllResponse
+  EmailRefreshAllResponse,
+  Change2FALogLine,
+  Change2FALogResponse
 } from './emails'

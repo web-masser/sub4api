@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="mx-auto max-w-[1400px] space-y-4 p-4 lg:p-6">
+    <div class="w-full min-w-0 max-w-none space-y-4">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 class="text-lg font-bold text-gray-900 dark:text-white">
@@ -11,7 +11,17 @@
           </p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button class="btn btn-secondary" :disabled="loading || batchRefreshing || clearingBatchId !== null" @click="load">
+          <label v-if="activeTab === '2fa'" class="flex min-w-[280px] max-w-xl items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+            <span class="whitespace-nowrap">{{ t('admin.emails.change2FAProxy') }}</span>
+            <select v-model="change2FAProxyId" class="input min-w-0 flex-1 py-1 text-xs">
+              <option :value="0">{{ t('admin.emails.change2FAProxyRandom') }}</option>
+              <option :value="-1">{{ t('admin.emails.change2FAProxyNone') }}</option>
+              <option v-for="p in change2FAProxyList" :key="p.id" :value="p.id">
+                {{ p.name || p.host }} ({{ p.protocol }}://{{ p.host }}:{{ p.port }})
+              </option>
+            </select>
+          </label>
+          <button class="btn btn-secondary" :disabled="loading || batchRefreshing || clearingBatchId !== null" @click="() => load()">
             <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
             <span class="ml-1.5">{{ t('common.refresh') }}</span>
           </button>
@@ -198,13 +208,31 @@
         </div>
       </div>
 
+      <!-- Broken duplicate table from a previous merge; kept out of the compiled template. -->
+      <!--
       <div v-if="activeTab !== 'pickup'" class="card overflow-hidden">
+      <div v-if="activeTab !== 'pickup'" class="card overflow-visible">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-dark-600">
           <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
             {{ activeTabLabel }}
             <span class="ml-1 text-xs font-normal text-gray-500">({{ total }})</span>
           </h2>
-          <span v-if="errorMessage" class="text-xs text-red-600 dark:text-red-400">{{ errorMessage }}</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <label v-if="activeTab === '2fa'" class="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+              <span class="whitespace-nowrap">{{ t('admin.emails.change2FAProxy') }}</span>
+              <select
+                v-model="change2FAProxyId"
+                class="input min-w-[240px] py-1 text-xs"
+              >
+                <option :value="0">{{ t('admin.emails.change2FAProxyRandom') }}</option>
+                <option :value="-1">{{ t('admin.emails.change2FAProxyNone') }}</option>
+                <option v-for="p in change2FAProxyList" :key="p.id" :value="p.id">
+                  {{ p.name || p.host }} ({{ p.protocol }}://{{ p.host }}:{{ p.port }})
+                </option>
+              </select>
+            </label>
+            <span v-if="errorMessage" class="text-xs text-red-600 dark:text-red-400">{{ errorMessage }}</span>
+          </div>
         </div>
 
         <div v-if="loading" class="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
@@ -218,6 +246,7 @@
             v-for="batch in groupedBatches"
             :key="batch.id"
             class="overflow-hidden rounded-xl border border-gray-200 dark:border-dark-600"
+            class="overflow-visible rounded-xl border border-gray-200 dark:border-dark-600"
           >
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 bg-gray-50 px-4 py-3 dark:border-dark-600 dark:bg-dark-800/70">
               <div class="min-w-0">
@@ -251,7 +280,7 @@
             </div>
 
             <div class="overflow-x-auto">
-              <table class="w-full min-w-[1200px] text-sm">
+              <table class="w-full text-sm" :class="activeTab === '2fa' ? 'min-w-[1600px]' : 'min-w-[1200px]'">
                 <thead>
                   <tr class="border-b border-gray-200 text-left text-xs uppercase tracking-wide text-gray-500 dark:border-dark-600 dark:text-gray-400">
                     <th class="px-4 py-2">#</th>
@@ -260,11 +289,33 @@
                     <th v-if="activeTab === 'kyon888'" class="px-4 py-2">{{ t('admin.emails.phone') }}</th>
                     <th v-if="activeTab === 'kyon888'" class="px-4 py-2">{{ t('admin.emails.chatgptAccountId') }}</th>
                     <th v-if="activeTab !== 'kyon888'" class="px-4 py-2">{{ secondaryHeader }}</th>
+                    <th v-if="activeTab === '2fa'" class="px-4 py-2">{{ t('admin.emails.totpLiveCode') }}</th>
+                    <th v-if="activeTab === '2fa'" class="px-4 py-2">{{ t('admin.emails.totpRunStatus') }}</th>
                     <th class="px-4 py-2">{{ t('admin.emails.status') }}</th>
                     <th class="px-4 py-2">{{ t('admin.emails.authStatus') }}</th>
                     <th class="px-4 py-2">{{ t('admin.emails.json') }}</th>
                     <th class="px-4 py-2">{{ t('admin.emails.createdAt') }}</th>
                     <th class="px-4 py-2 text-right">{{ t('common.actions') }}</th>
+                  </tr>
+                </thead>
+            <div class="w-full overflow-x-auto">
+            <div class="w-full overflow-x-auto">
+              <table class="w-max min-w-full table-auto text-sm">
+                <thead class="bg-gray-50 dark:bg-dark-800">
+                  <tr class="border-b border-gray-200 text-left text-xs font-medium tracking-wide text-gray-500 dark:border-dark-600 dark:text-gray-400">
+                    <th class="whitespace-nowrap px-4 py-2">#</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ primaryHeader }}</th>
+                    <th v-if="isCodeTab" class="whitespace-nowrap px-4 py-2">{{ t('common.email') }}</th>
+                    <th v-if="activeTab === 'kyon888'" class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.phone') }}</th>
+                    <th v-if="activeTab === 'kyon888'" class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.chatgptAccountId') }}</th>
+                    <th v-if="activeTab !== 'kyon888'" class="whitespace-nowrap px-4 py-2">{{ secondaryHeader }}</th>
+                    <th v-if="activeTab === '2fa'" class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.totpLiveCode') }}</th>
+                    <th v-if="activeTab === '2fa'" class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.totpRunStatus') }}</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.status') }}</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.authStatus') }}</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.json') }}</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.createdAt') }}</th>
+                    <th class="email-actions sticky right-0 z-20 whitespace-nowrap bg-gray-50 px-4 py-2 text-right shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.18)] dark:bg-dark-800">{{ t('common.actions') }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -289,13 +340,44 @@
                     <td v-if="activeTab !== 'kyon888'" class="max-w-[280px] truncate px-4 py-3 font-mono text-xs text-gray-600 dark:text-gray-300" :title="secondaryValue(row)">
                       {{ secondaryValue(row) || '-' }}
                     </td>
+                    <td v-if="activeTab === '2fa'" class="whitespace-nowrap px-4 py-3">
+                      <div class="font-mono text-base font-semibold tracking-widest text-gray-900 dark:text-gray-100">
+                        {{ liveTotpCode(row) }}
+                      </div>
+                      <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                        {{ t('admin.emails.totpCountdown', { seconds: totpCountdown }) }}
+                      </div>
+                      <div class="mt-1 max-w-[220px] truncate font-mono text-[11px] text-gray-500 dark:text-gray-400" :title="String(row.totp_secret || '')">
+                        {{ t('admin.emails.totpSecret') }}: {{ row.totp_secret || '-' }}
+                      </div>
+                    </td>
+                    <td v-if="activeTab === '2fa'" class="px-4 py-3">
+                    <td v-if="activeTab === '2fa'" class="whitespace-nowrap px-4 py-3">
+                    <td v-if="activeTab === '2fa'" class="whitespace-nowrap px-4 py-3 align-top">
+                      <span :class="totpRunClass(row)" class="rounded-full px-2 py-0.5 text-xs font-medium">
+                        {{ totpRunLabel(row) }}
+                      </span>
+                      <div v-if="row.totp_plan" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ String(row.totp_plan).toUpperCase() }}</div>
+                      <div v-if="row.totp_changed_at" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ formatDate(row.totp_changed_at) }}</div>
+                      <div v-if="row.totp_error" class="mt-1 max-w-[180px] truncate text-xs text-red-500" :title="String(row.totp_error)">{{ row.totp_error }}</div>
+                    </td>
                     <td class="px-4 py-3">
+                      <span :class="statusClass(row)" class="rounded-full px-2 py-0.5 text-xs font-medium">
+                    <td class="whitespace-nowrap px-4 py-3">
+                      <span :class="statusClass(row)" class="rounded-full px-2 py-0.5 text-xs font-medium">
+                    <td class="whitespace-nowrap px-4 py-3 align-top">
                       <span :class="statusClass(row)" class="rounded-full px-2 py-0.5 text-xs font-medium">
                         {{ statusLabel(row) }}
                       </span>
                       <div v-if="row.error" class="mt-1 max-w-[180px] truncate text-xs text-red-500" :title="String(row.error)">{{ row.error }}</div>
                     </td>
                     <td class="px-4 py-3">
+                      <span
+                        :class="[
+                    <td class="whitespace-nowrap px-4 py-3">
+                      <span
+                        :class="[
+                    <td class="whitespace-nowrap px-4 py-3 align-top">
                       <span
                         :class="[
                           'rounded-full px-2 py-0.5 text-xs font-medium',
@@ -320,9 +402,20 @@
                     <td class="px-4 py-3">
                       <div class="flex items-center justify-end gap-1 whitespace-nowrap">
                         <button
+                          v-if="activeTab === '2fa'"
                           type="button"
                           class="btn btn-secondary btn-sm"
-                          :disabled="batchRefreshing || clearingBatchId !== null || rowAuthId === row.id || (row.type === 'kyon888' && !kyon888ConfigConfigured)"
+                          :disabled="batchRefreshing || clearingBatchId !== null || rowAuthId === row.id || rowChange2FAId === row.id || !row.totp_secret"
+                          :title="t('admin.emails.change2FA')"
+                          @click="startChange2FA(row)"
+                        >
+                          <Icon name="key" size="sm" :class="rowChange2FAId === row.id ? 'animate-spin' : ''" />
+                          <span class="ml-1 hidden lg:inline">{{ t('admin.emails.change2FA') }}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          :disabled="batchRefreshing || clearingBatchId !== null || rowAuthId === row.id || rowChange2FAId === row.id || (row.type === 'kyon888' && !kyon888ConfigConfigured)"
                           :title="t('admin.emails.reauthorize')"
                           @click="startSingleAuth(row)"
                         >
@@ -336,6 +429,256 @@
                         <button type="button" class="btn btn-secondary btn-sm" :disabled="batchRefreshing || clearingBatchId !== null" :title="t('common.delete')" @click="askDelete(row)">
                           <Icon name="trash" size="sm" />
                           <span class="ml-1 hidden lg:inline">{{ t('common.delete') }}</span>
+                        </button>
+                      </div>
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3">
+                    <td class="whitespace-nowrap px-4 py-3">
+                      <button type="button" class="text-xs text-primary-600 hover:underline dark:text-primary-400" @click="openDetails(row)">
+                        {{ t('admin.emails.viewJson') }}
+                      </button>
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3 text-xs text-gray-500 dark:text-gray-400">{{ formatDate(row.created_at) }}</td>
+                    <td class="sticky right-0 z-10 whitespace-nowrap bg-white px-4 py-3 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.18)] dark:bg-dark-800">
+                      <div class="flex items-center justify-end gap-1 whitespace-nowrap">
+                        <button
+                          v-if="activeTab === '2fa'"
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          :disabled="batchRefreshing || clearingBatchId !== null || rowAuthId === row.id || rowChange2FAId === row.id || !row.totp_secret"
+                          :title="t('admin.emails.change2FA')"
+                          @click="startChange2FA(row)"
+                        >
+                          <Icon name="key" size="sm" :class="rowChange2FAId === row.id ? 'animate-spin' : ''" />
+                          <span class="ml-1">{{ t('admin.emails.change2FA') }}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          :disabled="batchRefreshing || clearingBatchId !== null || rowAuthId === row.id || rowChange2FAId === row.id || (row.type === 'kyon888' && !kyon888ConfigConfigured)"
+                          :title="t('admin.emails.reauthorize')"
+                          @click="startSingleAuth(row)"
+                        >
+                          <Icon name="refresh" size="sm" :class="rowAuthId === row.id ? 'animate-spin' : ''" />
+                          <span class="ml-1">{{ t('admin.emails.reauthorize') }}</span>
+                        </button>
+                        <button v-if="isCodeTab" type="button" class="btn btn-secondary btn-sm" :disabled="batchRefreshing || clearingBatchId !== null || refreshingId === row.id" :title="t('admin.emails.refreshAc')" @click="refreshAc(row)">
+                          <Icon name="refresh" size="sm" :class="refreshingId === row.id ? 'animate-spin' : ''" />
+                          <span class="ml-1">{{ t('admin.emails.refreshAc') }}</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-sm" :disabled="batchRefreshing || clearingBatchId !== null" :title="t('common.delete')" @click="askDelete(row)">
+                          <Icon name="trash" size="sm" />
+                          <span class="ml-1">{{ t('common.delete') }}</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+      -->
+      <div v-if="activeTab !== 'pickup'" class="card min-w-0 overflow-visible">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-dark-600">
+          <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
+            {{ activeTabLabel }}
+            <span class="ml-1 text-xs font-normal text-gray-500">({{ total }})</span>
+          </h2>
+          <span v-if="errorMessage" class="text-xs text-red-600 dark:text-red-400">{{ errorMessage }}</span>
+        </div>
+
+        <div v-if="loading" class="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+          {{ t('common.loading') }}
+        </div>
+        <div v-else-if="items.length === 0" class="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+          {{ t('admin.emails.empty') }}
+        </div>
+        <div v-else class="space-y-4 p-4">
+          <section
+            v-for="batch in groupedBatches"
+            :key="batch.id"
+            class="overflow-visible rounded-xl border border-gray-200 dark:border-dark-600"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 bg-gray-50 px-4 py-3 dark:border-dark-600 dark:bg-dark-800/70">
+              <div class="min-w-0">
+                <h3 class="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+                  {{ batchTitle(batch) }}
+                </h3>
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.emails.batchSummary', { count: batch.items.length, time: formatDate(batch.createdAt) }) }}
+                </p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="loading || batchRefreshing || batchAuthId === batch.id || (activeTab === 'kyon888' && !kyon888ConfigConfigured)"
+                  @click="startBatchAuth(batch)"
+                >
+                  <Icon name="play" size="sm" :class="batchAuthId === batch.id ? 'animate-spin' : ''" />
+                  <span class="ml-1">{{ t('admin.emails.batchReauthorize') }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                  :disabled="loading || batchRefreshing || clearingBatchId === batch.id"
+                  @click="askClearBatch(batch)"
+                >
+                  <Icon name="trash" size="sm" :class="clearingBatchId === batch.id ? 'animate-spin' : ''" />
+                  <span class="ml-1">{{ t('admin.emails.clearBatch') }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="email-table-scroll min-w-0 w-full overflow-x-auto">
+              <table
+                class="email-table text-sm"
+                :style="{ minWidth: activeTab === '2fa' ? '2100px' : '1480px' }"
+              >
+                <thead class="bg-gray-50 dark:bg-dark-800">
+                  <tr class="border-b border-gray-200 text-left text-xs font-medium tracking-wide text-gray-500 dark:border-dark-600 dark:text-gray-400">
+                    <th class="whitespace-nowrap px-4 py-2">#</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ primaryHeader }}</th>
+                    <th v-if="isCodeTab" class="whitespace-nowrap px-4 py-2">{{ t('common.email') }}</th>
+                    <th v-if="activeTab === 'kyon888'" class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.phone') }}</th>
+                    <th v-if="activeTab === 'kyon888'" class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.chatgptAccountId') }}</th>
+                    <th v-if="activeTab !== 'kyon888'" class="whitespace-nowrap px-4 py-2">{{ secondaryHeader }}</th>
+                    <th v-if="activeTab === '2fa'" class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.totpSecret') }}</th>
+                    <th v-if="activeTab === '2fa'" class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.totpRunStatus') }}</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.status') }}</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.authStatus') }}</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.json') }}</th>
+                    <th class="whitespace-nowrap px-4 py-2">{{ t('admin.emails.createdAt') }}</th>
+                    <th class="email-actions whitespace-nowrap bg-gray-50 px-4 py-2 text-right dark:bg-dark-800">{{ t('common.actions') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(row, index) in batch.items" :key="recordKey(row, index)" class="border-b border-gray-100 last:border-0 dark:border-dark-700">
+                    <td class="whitespace-nowrap px-4 py-3 text-gray-500 dark:text-gray-400">{{ index + 1 }}</td>
+                    <td class="whitespace-nowrap px-4 py-3 font-mono text-gray-900 dark:text-gray-100" :title="primaryValue(row)">
+                      {{ primaryValue(row) || '-' }}
+                    </td>
+                    <td
+                      v-if="isCodeTab"
+                      class="whitespace-nowrap px-4 py-3 font-mono text-gray-900 dark:text-gray-100"
+                      :title="acEmailValue(row)"
+                    >
+                      {{ acEmailValue(row) || '-' }}
+                    </td>
+                    <td v-if="activeTab === 'kyon888'" class="whitespace-nowrap px-4 py-3 font-mono text-xs text-gray-600 dark:text-gray-300" :title="String(row.phone || '')">
+                      {{ row.phone || '-' }}
+                    </td>
+                    <td v-if="activeTab === 'kyon888'" class="whitespace-nowrap px-4 py-3 font-mono text-xs text-gray-600 dark:text-gray-300" :title="String(row.chatgpt_account_id || '')">
+                      {{ row.chatgpt_account_id || '-' }}
+                    </td>
+                    <td v-if="activeTab !== 'kyon888'" class="whitespace-nowrap px-4 py-3 font-mono text-xs text-gray-600 dark:text-gray-300" :title="secondaryValue(row)">
+                      {{ secondaryValue(row) || '-' }}
+                    </td>
+                    <td v-if="activeTab === '2fa'" class="whitespace-nowrap px-4 py-3 align-top">
+                      <div class="font-mono text-sm text-gray-900 dark:text-gray-100" :title="String(row.totp_secret || '')">
+                        {{ row.totp_secret || '-' }}
+                      </div>
+                    </td>
+                    <td v-if="activeTab === '2fa'" class="whitespace-nowrap px-4 py-3 align-top">
+                      <span :class="totpRunClass(row)" class="rounded-full px-2 py-0.5 text-xs font-medium">
+                        {{ totpRunLabel(row) }}
+                      </span>
+                      <div v-if="row.totp_plan" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ String(row.totp_plan).toUpperCase() }}</div>
+                      <div v-if="row.totp_changed_at" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ formatDate(row.totp_changed_at) }}</div>
+                      <div v-if="row.totp_error" class="mt-1 text-xs text-red-500" :title="String(row.totp_error)">{{ row.totp_error }}</div>
+                      <div
+                        v-if="row.totp_secret && (row.totp_run_status === 'success' || row.totp_changed_at)"
+                        class="mt-1 font-mono text-[11px] text-gray-600 dark:text-gray-300"
+                        :title="String(row.totp_secret)"
+                      >
+                        {{ t('admin.emails.totpChangedSecret') }}: {{ row.totp_secret }}
+                      </div>
+                      <button
+                        type="button"
+                        class="mt-2 block text-xs text-primary-600 hover:underline dark:text-primary-400"
+                        @click="viewChange2FALog(row)"
+                      >
+                        {{ t('admin.emails.viewChange2FALog') }}
+                      </button>
+                      <button
+                        v-if="isChange2FARunning(row)"
+                        type="button"
+                        class="mt-1 block text-xs text-red-600 hover:underline disabled:opacity-60 dark:text-red-400"
+                        :disabled="isChange2FAInterrupting(row.id)"
+                        @click="interruptChange2FA(row)"
+                      >
+                        {{ isChange2FAInterrupting(row.id) ? t('admin.emails.change2FAInterrupting') : t('admin.emails.change2FAInterrupt') }}
+                      </button>
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3 align-top">
+                      <span :class="statusClass(row)" class="rounded-full px-2 py-0.5 text-xs font-medium">
+                        {{ statusLabel(row) }}
+                      </span>
+                      <div v-if="row.error" class="mt-1 text-xs text-red-500" :title="String(row.error)">{{ row.error }}</div>
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3 align-top">
+                      <span
+                        :class="[
+                          'rounded-full px-2 py-0.5 text-xs font-medium',
+                          row.auth_status === 'authorized'
+                            ? 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400'
+                            : row.auth_status === 'failed'
+                              ? 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400'
+                              : 'bg-gray-100 text-gray-700 dark:bg-dark-600 dark:text-gray-400'
+                        ]"
+                      >
+                        {{ row.auth_status === 'authorized' ? t('admin.emails.authAuthorized') : row.auth_status === 'failed' ? t('admin.emails.authFailed') : t('admin.emails.authPending') }}
+                      </span>
+                      <div v-if="row.auth_error" class="mt-1 text-xs text-red-500" :title="String(row.auth_error)">{{ row.auth_error }}</div>
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3">
+                      <button type="button" class="text-xs text-primary-600 hover:underline dark:text-primary-400" @click="openDetails(row)">
+                        {{ t('admin.emails.viewJson') }}
+                      </button>
+                    </td>
+                    <td class="whitespace-nowrap px-4 py-3 text-xs text-gray-500 dark:text-gray-400">{{ formatDate(row.created_at) }}</td>
+                    <td class="email-actions whitespace-nowrap bg-white px-4 py-3 dark:bg-dark-800">
+                      <div class="flex items-center justify-end gap-1 whitespace-nowrap">
+                        <button
+                          v-if="activeTab === '2fa'"
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          :disabled="batchRefreshing || clearingBatchId !== null || rowAuthId === row.id || !row.totp_secret"
+                          :title="t('admin.emails.change2FA')"
+                          @click="startChange2FA(row)"
+                        >
+                          <Icon name="key" size="sm" :class="isChange2FARunning(row) ? 'animate-spin' : ''" />
+                          <span class="ml-1">{{ t('admin.emails.change2FA') }}</span>
+                        </button>
+                        <button
+                          v-if="activeTab === '2fa' && isChange2FARunning(row)"
+                          type="button"
+                          class="btn btn-secondary btn-sm text-red-700 dark:text-red-300"
+                          :disabled="batchRefreshing || clearingBatchId !== null || isChange2FAInterrupting(row.id)"
+                          :title="t('admin.emails.change2FAInterrupt')"
+                          @click="interruptChange2FA(row)"
+                        >
+                          <span>{{ isChange2FAInterrupting(row.id) ? t('admin.emails.change2FAInterrupting') : t('admin.emails.change2FAInterrupt') }}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          :disabled="batchRefreshing || clearingBatchId !== null || rowAuthId === row.id || isChange2FARunning(row) || (row.type === 'kyon888' && !kyon888ConfigConfigured)"
+                          :title="t('admin.emails.reauthorize')"
+                          @click="startSingleAuth(row)"
+                        >
+                          <Icon name="refresh" size="sm" :class="rowAuthId === row.id ? 'animate-spin' : ''" />
+                          <span class="ml-1">{{ t('admin.emails.reauthorize') }}</span>
+                        </button>
+                        <button v-if="isCodeTab" type="button" class="btn btn-secondary btn-sm" :disabled="batchRefreshing || clearingBatchId !== null || refreshingId === row.id" :title="t('admin.emails.refreshAc')" @click="refreshAc(row)">
+                          <Icon name="refresh" size="sm" :class="refreshingId === row.id ? 'animate-spin' : ''" />
+                          <span class="ml-1">{{ t('admin.emails.refreshAc') }}</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-sm" :disabled="batchRefreshing || clearingBatchId !== null" :title="t('common.delete')" @click="askDelete(row)">
+                          <Icon name="trash" size="sm" />
+                          <span class="ml-1">{{ t('common.delete') }}</span>
                         </button>
                       </div>
                     </td>
@@ -465,6 +808,79 @@
         </div>
       </template>
     </BaseDialog>
+
+    <!-- Change 2FA Modal -->
+    <BaseDialog
+      :show="showChange2FA"
+      :title="t('admin.emails.change2FATitle')"
+      width="wide"
+      @close="closeChange2FA"
+    >
+      <div class="space-y-4">
+        <p class="text-sm text-gray-600 dark:text-gray-400">
+          {{ t('admin.emails.change2FADesc') }}
+          <span v-if="change2FAEmail" class="ml-1 font-mono text-xs">{{ change2FAEmail }}</span>
+        </p>
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.emails.change2FABackgroundHint') }}</p>
+        <label class="block space-y-1.5">
+          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.emails.change2FAProxy') }}</span>
+          <select
+            v-model="change2FAProxyId"
+            :disabled="change2FAStatus === 'connecting'"
+            class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-primary-400 focus:outline-none dark:border-dark-500 dark:bg-dark-700 dark:text-gray-200"
+          >
+            <option :value="0">{{ t('admin.emails.change2FAProxyRandom') }}</option>
+            <option :value="-1">{{ t('admin.emails.change2FAProxyNone') }}</option>
+            <option v-for="p in change2FAProxyList" :key="p.id" :value="p.id">
+              {{ p.name || p.host }} ({{ p.protocol }}://{{ p.host }}:{{ p.port }})
+            </option>
+          </select>
+          <span class="block text-xs text-gray-400 dark:text-gray-500">{{ t('admin.emails.change2FAProxyHint') }}</span>
+        </label>
+        <div v-if="change2FASecret" class="rounded-lg bg-gray-50 px-3 py-2 font-mono text-xs text-gray-700 dark:bg-dark-800 dark:text-gray-200">
+          {{ t('admin.emails.totpSecret') }}: {{ change2FASecret }}
+        </div>
+        <div class="group relative">
+          <div
+            ref="change2FATerminalRef"
+            class="max-h-[300px] min-h-[160px] overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-4 font-mono text-sm dark:border-dark-800 dark:bg-black"
+          >
+            <div v-for="(line, index) in change2FALines" :key="index" :class="line.class">
+              <span v-if="line.time" class="mr-1 text-gray-600">{{ line.time }}</span>{{ line.text }}
+            </div>
+            <div v-if="change2FAStatus === 'connecting'" class="mt-2 flex items-center gap-2 text-gray-400">
+              <Icon name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
+              <span>{{ t('admin.emails.change2FARunning') }}</span>
+            </div>
+            <div v-if="change2FAStatus === 'success'" class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-green-400">
+              <Icon name="check" size="sm" :stroke-width="2" />
+              <span>{{ t('admin.emails.change2FAComplete') }}</span>
+            </div>
+            <div v-else-if="change2FAStatus === 'error'" class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-red-400">
+              <Icon name="x" size="sm" :stroke-width="2" />
+              <span>{{ change2FAError || t('admin.emails.change2FAFailed') }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button
+            v-if="change2FAStatus === 'connecting'"
+            type="button"
+            class="rounded-lg bg-red-50 px-4 py-2 text-sm font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-60 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20"
+            :disabled="change2FAInterrupting"
+            @click="interruptChange2FA()"
+          >
+            {{ change2FAInterrupting ? t('admin.emails.change2FAInterrupting') : t('admin.emails.change2FAInterrupt') }}
+          </button>
+          <button @click="closeChange2FA" class="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500">
+            {{ change2FAStatus === 'connecting' ? t('admin.emails.change2FARunInBackground') : t('common.close') }}
+          </button>
+        </div>
+      </template>
+    </BaseDialog>
   </AppLayout>
 </template>
 
@@ -476,6 +892,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { Icon } from '@/components/icons'
 import { adminAPI, type EmailBatch, type EmailMailboxType, type EmailRecord, type Kyon888CDKQuota } from '@/api/admin'
+import type { Proxy } from '@/types'
 import { useAppStore } from '@/stores/app'
 import EmailPickupConfig from '@/components/admin/email/EmailPickupConfig.vue'
 
@@ -536,7 +953,36 @@ const singleAuthType = ref<EmailMailboxType | string>('')
 const rowAuthId = ref<number | string | null>(null) // email record id being authorized
 const singleTerminalRef = ref<HTMLElement | null>(null)
 let singleAbortController: AbortController | null = null
+
+const showChange2FA = ref(false)
+type Change2FALine = { text: string; time: string; class: string }
+type Change2FAView = {
+  id: string
+  email: string
+  secret: string
+  status: 'idle' | 'connecting' | 'success' | 'error'
+  error: string
+  lines: Change2FALine[]
+}
+const change2FAViewId = ref<string | null>(null)
+const change2FAViews = ref<Record<string, Change2FAView>>({})
+const change2FAFollowers = new Set<string>()
+const change2FAControllers = new Map<string, AbortController>()
+let change2FAPollTimer: number | null = null
+const change2FATerminalRef = ref<HTMLElement | null>(null)
+const change2FAProxyId = ref(0)
+const change2FAProxyList = ref<Proxy[]>([])
+const change2FAInterruptingIds = ref<Record<string, boolean>>({})
 let kyon888QuotaTimer: number | null = null
+
+const change2FAView = computed(() => (
+  change2FAViewId.value ? change2FAViews.value[change2FAViewId.value] || null : null
+))
+const change2FAStatus = computed(() => change2FAView.value?.status || 'idle')
+const change2FALines = computed(() => change2FAView.value?.lines || [])
+const change2FAError = computed(() => change2FAView.value?.error || '')
+const change2FAEmail = computed(() => change2FAView.value?.email || '')
+const change2FASecret = computed(() => change2FAView.value?.secret || '')
 
 const KYON888_QUOTA_POLL_MS = 10_000
 
@@ -652,16 +1098,16 @@ function batchTitle(batch: Pick<EmailBatchGroup, 'name' | 'id'>): string {
   return batch.name || t('admin.emails.batchDefault', { id: batch.id })
 }
 
-async function load() {
+async function load(opts?: { silent?: boolean }) {
   const type = activeTab.value
   if (type === 'pickup') {
-    loading.value = false
+    if (!opts?.silent) loading.value = false
     items.value = []
     batches.value = []
     total.value = 0
     return
   }
-  loading.value = true
+  if (!opts?.silent) loading.value = true
   errorMessage.value = ''
   try {
     const result = await adminAPI.emails.list(type)
@@ -669,14 +1115,17 @@ async function load() {
     batches.value = normalizeBatches(result?.batches)
     total.value = Number.isFinite(result?.total) ? Number(result.total) : items.value.length
     counts.value[type] = total.value
+    syncChange2FAPoll()
   } catch (error) {
-    items.value = []
-    batches.value = []
-    total.value = 0
-    errorMessage.value = error instanceof Error ? error.message : String(error || t('common.unknownError'))
-    appStore.showError(errorMessage.value)
+    if (!opts?.silent) {
+      items.value = []
+      batches.value = []
+      total.value = 0
+      errorMessage.value = error instanceof Error ? error.message : String(error || t('common.unknownError'))
+      appStore.showError(errorMessage.value)
+    }
   } finally {
-    loading.value = false
+    if (!opts?.silent) loading.value = false
   }
 }
 
@@ -864,13 +1313,7 @@ function jsonObject(row: EmailRecord | null): unknown {
     }
     return row.raw
   }
-  return row
-}
-
-function compactJson(row: EmailRecord): string {
-  let value = ''
-  try { value = JSON.stringify(jsonObject(row)) || '{}' } catch { value = '{}' }
-  return value.length > 150 ? `${value.slice(0, 150)}…` : value
+	return row
 }
 
 const selectedJson = computed(() => {
@@ -893,6 +1336,29 @@ function statusClass(row: EmailRecord): string {
   return row.error
     ? 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
     : 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-300'
+}
+
+function totpRunInterrupted(row: EmailRecord): boolean {
+  const error = String(row.totp_error || '')
+  return error.includes('已中断') || error.toLowerCase().includes('interrupt')
+}
+
+function totpRunLabel(row: EmailRecord): string {
+  const status = String(row.totp_run_status || '').trim()
+  if (status === 'running') return t('admin.emails.totpRunRunning')
+  if (status === 'success') return t('admin.emails.totpRunSuccess')
+  if (status === 'failed' && totpRunInterrupted(row)) return t('admin.emails.totpRunInterrupted')
+  if (status === 'failed') return t('admin.emails.totpRunFailed')
+  return t('admin.emails.totpRunIdle')
+}
+
+function totpRunClass(row: EmailRecord): string {
+  const status = String(row.totp_run_status || '').trim()
+  if (status === 'running') return 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+  if (status === 'success') return 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-300'
+  if (status === 'failed' && totpRunInterrupted(row)) return 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+  if (status === 'failed') return 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
+  return 'bg-gray-100 text-gray-700 dark:bg-dark-600 dark:text-gray-400'
 }
 
 function formatDate(value: unknown): string {
@@ -1188,7 +1654,394 @@ const closeSingleAuth = () => {
   load() // refresh data
 }
 
+function isChange2FARunning(row: EmailRecord): boolean {
+  return String(row.totp_run_status || '') === 'running' || change2FAFollowers.has(String(row.id))
+}
+
+function isChange2FAInterrupting(id?: number | string | null): boolean {
+  return !!id && !!change2FAInterruptingIds.value[String(id)]
+}
+
+const change2FAInterrupting = computed(() => isChange2FAInterrupting(change2FAViewId.value))
+
+function change2FAClassFor(level?: string): string {
+  const classMap: Record<string, string> = {
+    info: 'text-cyan-300', debug: 'text-gray-500', warn: 'text-yellow-300',
+    error: 'text-red-400', success: 'text-green-400'
+  }
+  return classMap[level || 'info'] || 'text-gray-300'
+}
+
+function formatChange2FALogTime(value?: string): string {
+  if (!value) return new Date().toLocaleTimeString()
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleTimeString()
+}
+
+function ensureChange2FAView(row: EmailRecord): Change2FAView {
+  const id = String(row.id)
+  const existing = change2FAViews.value[id]
+  if (existing) {
+    existing.email = String(row.email || existing.email)
+    if (row.totp_secret) existing.secret = String(row.totp_secret)
+    return existing
+  }
+  const created: Change2FAView = {
+    id,
+    email: String(row.email || ''),
+    secret: String(row.totp_secret || ''),
+    status: 'idle',
+    error: '',
+    lines: []
+  }
+  change2FAViews.value = { ...change2FAViews.value, [id]: created }
+  return created
+}
+
+function patchChange2FAView(id: string, patch: Partial<Change2FAView>) {
+  const current = change2FAViews.value[id]
+  if (!current) return
+  change2FAViews.value = {
+    ...change2FAViews.value,
+    [id]: {
+      ...current,
+      ...patch,
+      id,
+      lines: patch.lines ?? current.lines
+    }
+  }
+}
+
+function change2FAAddLine(id: string, text: string, level?: string, time?: string) {
+  const current = change2FAViews.value[id]
+  if (!current) return
+  current.lines = [
+    ...current.lines,
+    { text, time: formatChange2FALogTime(time), class: change2FAClassFor(level) }
+  ]
+  change2FAViews.value = { ...change2FAViews.value, [id]: { ...current } }
+  if (change2FAViewId.value === id) {
+    nextTick(() => {
+      if (change2FATerminalRef.value) change2FATerminalRef.value.scrollTop = change2FATerminalRef.value.scrollHeight
+    })
+  }
+}
+
+function openChange2FAModal(row: EmailRecord) {
+  ensureChange2FAView(row)
+  change2FAViewId.value = String(row.id)
+  showChange2FA.value = true
+}
+
+function syncChange2FAPoll() {
+  const running = items.value.some((row) => String(row.totp_run_status || '') === 'running')
+  if (running && change2FAPollTimer == null) {
+    change2FAPollTimer = window.setInterval(() => { void load({ silent: true }) }, 3000)
+  }
+  if (!running && change2FAPollTimer != null) {
+    window.clearInterval(change2FAPollTimer)
+    change2FAPollTimer = null
+  }
+}
+
+function stopChange2FAPoll() {
+  if (change2FAPollTimer == null) return
+  window.clearInterval(change2FAPollTimer)
+  change2FAPollTimer = null
+}
+
+function applyChange2FARow(
+  row: EmailRecord,
+  patch: {
+    secret?: string
+    status?: string
+    error?: string
+    accountState?: string
+    plan?: string
+    changed?: boolean
+  }
+) {
+  const target = items.value.find((item) => String(item.id) === String(row.id))
+  if (!target) return
+  if (patch.secret) target.totp_secret = patch.secret
+  if (patch.status !== undefined) target.totp_run_status = patch.status
+  if (patch.error !== undefined) target.totp_error = patch.error
+  if (patch.accountState) target.totp_account_state = patch.accountState
+  if (patch.plan) target.totp_plan = patch.plan
+  if (patch.changed) target.totp_changed_at = new Date().toISOString()
+  syncChange2FAPoll()
+}
+
+function mapChange2FALogLines(logs?: Array<{ message: string; level?: string; time?: string }>): Change2FALine[] {
+  if (!logs?.length) {
+    return [{ text: t('admin.emails.change2FANoLog'), time: '', class: 'text-gray-500' }]
+  }
+  return logs.map((log) => ({
+    text: log.message,
+    time: formatChange2FALogTime(log.time),
+    class: change2FAClassFor(log.level)
+  }))
+}
+
+async function syncChange2FAFromLog(row: EmailRecord, fallbackError = ''): Promise<boolean> {
+  const id = String(row.id)
+  try {
+    const data = await adminAPI.emails.getChange2FALog(row.id)
+    const logs = data.logs || []
+    if (data.running) {
+      patchChange2FAView(id, {
+        secret: data.secret || change2FAViews.value[id]?.secret || '',
+        status: 'connecting',
+        error: '',
+        lines: logs.length ? mapChange2FALogLines(logs) : (change2FAViews.value[id]?.lines || [])
+      })
+      applyChange2FARow(row, { status: 'running', error: '', secret: data.secret || undefined })
+      return true
+    }
+    const status = data.status === 'success' ? 'success' : data.status === 'failed' ? 'error' : 'idle'
+    patchChange2FAView(id, {
+      secret: data.secret || change2FAViews.value[id]?.secret || '',
+      status,
+      error: data.error || (status === 'error' ? fallbackError : ''),
+      lines: mapChange2FALogLines(logs)
+    })
+    if (data.status === 'success' || data.status === 'failed') {
+      applyChange2FARow(row, {
+        secret: data.secret || undefined,
+        status: data.status,
+        error: data.error || '',
+        changed: data.status === 'success' || Boolean(data.secret)
+      })
+    }
+    return data.status === 'success' || data.status === 'failed'
+  } catch {
+    return false
+  }
+}
+
+async function viewChange2FALog(row: EmailRecord) {
+  if (row.id === undefined || row.id === null) return
+  openChange2FAModal(row)
+  const id = String(row.id)
+  if (change2FAFollowers.has(id)) return
+  if (String(row.totp_run_status || '') === 'running') {
+    patchChange2FAView(id, { status: 'connecting', error: '' })
+    await followChange2FAStream(row)
+    return
+  }
+  try {
+    const attached = await syncChange2FAFromLog(row)
+    const latest = items.value.find((item) => String(item.id) === id)
+    if ((attached && String(latest?.totp_run_status || row.totp_run_status || '') === 'running') || change2FAViews.value[id]?.status === 'connecting') {
+      await followChange2FAStream(row)
+    }
+  } catch (e) {
+    patchChange2FAView(id, {
+      status: 'error',
+      error: e instanceof Error ? e.message : String(e)
+    })
+  }
+}
+
+function proxyURL(proxy: Proxy): string {
+  let url = `${proxy.protocol}://${proxy.host}:${proxy.port}`
+  if (proxy.username && proxy.password) {
+    url = `${proxy.protocol}://${proxy.username}:${proxy.password}@${proxy.host}:${proxy.port}`
+  }
+  return url
+}
+
+async function loadChange2FAProxies() {
+  try {
+    const all = await adminAPI.proxies.getAll()
+    change2FAProxyList.value = all.filter((item) => item.status === 'active')
+  } catch {
+    change2FAProxyList.value = []
+  }
+}
+
+function resolveChange2FAProxy(): string {
+  const id = change2FAProxyId.value
+  if (id === -1) return '__none__'
+  if (id === 0) {
+    if (change2FAProxyList.value.length === 0) return '__none__'
+    const picked = change2FAProxyList.value[Math.floor(Math.random() * change2FAProxyList.value.length)]
+    return proxyURL(picked)
+  }
+  const selected = change2FAProxyList.value.find((item) => item.id === id)
+  return selected ? proxyURL(selected) : '__none__'
+}
+
+const startChange2FA = async (row: EmailRecord) => {
+  if (row.id === undefined || row.id === null) return
+  const id = String(row.id)
+  if (isChange2FARunning(row) || change2FAFollowers.has(id)) {
+    await viewChange2FALog(row)
+    return
+  }
+  openChange2FAModal(row)
+  patchChange2FAView(id, {
+    email: String(row.email || ''),
+    secret: String(row.totp_secret || ''),
+    status: 'connecting',
+    error: '',
+    lines: []
+  })
+  applyChange2FARow(row, { status: 'running', error: '' })
+  await followChange2FAStream(row)
+}
+
+async function followChange2FAStream(row: EmailRecord) {
+  const id = String(row.id)
+  if (change2FAFollowers.has(id)) return
+  change2FAFollowers.add(id)
+  const controller = new AbortController()
+  change2FAControllers.set(id, controller)
+  try {
+    const response = await adminAPI.emails.change2FAEmail(row.id, resolveChange2FAProxy(), controller.signal)
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`
+      try {
+        const payload = await response.json() as { message?: string; error?: string }
+        message = payload?.message || payload?.error || message
+      } catch {
+        // Keep the HTTP status when the error body is not JSON.
+      }
+      throw new Error(message)
+    }
+    const reader = response.body?.getReader()
+    if (!reader) throw new Error('No response stream')
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let currentEvent = ''
+    patchChange2FAView(id, { lines: [] })
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const events = buffer.split('\n\n')
+      buffer = events.pop() || ''
+      for (const evt of events) {
+        for (const line of evt.split('\n')) {
+          if (line.startsWith('event:')) currentEvent = line.slice(6).trim()
+          else if (line.startsWith('data:')) {
+            const raw = line.slice(5).trim()
+            if (currentEvent === 'log') {
+              try {
+                const log = JSON.parse(raw)
+                change2FAAddLine(id, log.message, log.level, log.time)
+              } catch { change2FAAddLine(id, raw) }
+            } else if (currentEvent === 'checkpoint') {
+              try {
+                const payload = JSON.parse(raw) as { secret?: string }
+                const secret = String(payload.secret || '').trim()
+                if (secret) {
+                  patchChange2FAView(id, { secret })
+                  applyChange2FARow(row, { secret, changed: true })
+                }
+              } catch { change2FAAddLine(id, raw) }
+            } else if (currentEvent === 'result') {
+              try {
+                const result = JSON.parse(raw) as {
+                  success?: boolean
+                  message?: string
+                  secret?: string
+                  account_state?: string
+                  plan?: string
+                }
+                const secret = String(result.secret || '').trim()
+                if (secret) patchChange2FAView(id, { secret })
+                patchChange2FAView(id, {
+                  status: result.success ? 'success' : 'error',
+                  error: result.success ? '' : (result.message || t('admin.emails.change2FAFailed'))
+                })
+                applyChange2FARow(row, {
+                  secret: secret || undefined,
+                  status: result.success ? 'success' : 'failed',
+                  error: result.success ? '' : (result.message || t('admin.emails.change2FAFailed')),
+                  accountState: result.account_state,
+                  plan: result.plan,
+                  changed: Boolean(result.success || secret)
+                })
+              } catch {
+                patchChange2FAView(id, { status: 'error', error: t('admin.emails.change2FAFailed') })
+                applyChange2FARow(row, { status: 'failed', error: t('admin.emails.change2FAFailed') })
+              }
+            }
+            currentEvent = ''
+          }
+        }
+      }
+    }
+    if ((change2FAViews.value[id]?.status || 'idle') === 'connecting') {
+      const stillRunning = await syncChange2FAFromLog(row)
+      if (!stillRunning) {
+        patchChange2FAView(id, { status: 'error', error: t('admin.emails.change2FAFailed') })
+        applyChange2FARow(row, { status: 'failed', error: t('admin.emails.change2FAFailed') })
+      }
+    }
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return
+    const message = e instanceof Error ? e.message : String(e)
+    const stillRunning = await syncChange2FAFromLog(row, message)
+    if (!stillRunning) {
+      patchChange2FAView(id, { status: 'error', error: message })
+      applyChange2FARow(row, { status: 'failed', error: message })
+    }
+  } finally {
+    change2FAFollowers.delete(id)
+    change2FAControllers.delete(id)
+    syncChange2FAPoll()
+  }
+}
+
+async function interruptChange2FA(target?: EmailRecord) {
+  const selected = target && typeof target === 'object' && 'id' in target && !('isTrusted' in target)
+    ? target
+    : undefined
+  const id = selected ? String(selected.id) : change2FAViewId.value
+  if (!id || change2FAInterruptingIds.value[id]) return
+  const row = selected || items.value.find((item) => String(item.id) === id)
+  if (row) ensureChange2FAView(row)
+  change2FAInterruptingIds.value = { ...change2FAInterruptingIds.value, [id]: true }
+  try {
+    await adminAPI.emails.cancelChange2FAEmail(id)
+    change2FAAddLine(id, t('admin.emails.change2FAInterrupted'), 'warn')
+    if (row) {
+      applyChange2FARow(row, { status: 'running', error: t('admin.emails.change2FAInterrupted') })
+    }
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    change2FAAddLine(id, message, 'error')
+    appStore.showError(message)
+  } finally {
+    const next = { ...change2FAInterruptingIds.value }
+    delete next[id]
+    change2FAInterruptingIds.value = next
+    if (row) {
+      await syncChange2FAFromLog(row, t('admin.emails.change2FAInterrupted'))
+    }
+    void load({ silent: true })
+  }
+}
+
+const closeChange2FA = () => {
+  const running = change2FAStatus.value === 'connecting' || (
+    change2FAViewId.value != null &&
+    items.value.some((row) => String(row.id) === change2FAViewId.value && String(row.totp_run_status || '') === 'running')
+  )
+  showChange2FA.value = false
+  change2FAViewId.value = null
+  if (running) appStore.showInfo(t('admin.emails.change2FABackgroundHint'))
+  void load({ silent: true })
+}
+
 watch(activeTab, () => {
+  if (activeTab.value === '2fa') {
+    void loadChange2FAProxies()
+  }
   importText.value = ''
   batchName.value = ''
   lastImported.value = null
@@ -1202,7 +2055,7 @@ watch(activeTab, () => {
 })
 
 onMounted(() => {
-  void Promise.all([load(), loadCounts()])
+  void Promise.all([load(), loadCounts(), loadChange2FAProxies()])
   if (activeTab.value === 'kyon888') {
     void loadKyon888Config()
     startKyon888QuotaPolling()
@@ -1211,5 +2064,46 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopKyon888QuotaPolling()
+  stopChange2FAPoll()
+  for (const controller of change2FAControllers.values()) {
+    controller.abort()
+  }
+  change2FAControllers.clear()
+  change2FAFollowers.clear()
 })
 </script>
+
+<style scoped>
+.email-table-scroll {
+  overflow-x: auto;
+  overflow-y: visible;
+  width: 100%;
+  max-width: 100%;
+}
+.email-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: auto;
+  width: max-content;
+  min-width: 100%;
+}
+.email-table th,
+.email-table td {
+  white-space: nowrap;
+  vertical-align: top;
+}
+.email-table .email-actions {
+  position: sticky;
+  right: 0;
+  z-index: 20;
+  min-width: 460px;
+  box-shadow: -8px 0 8px -8px rgba(0, 0, 0, 0.18);
+}
+.email-table td.email-actions > div {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+</style>

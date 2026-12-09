@@ -22,6 +22,13 @@ Sub4API · Windows x64 · ModelTrace V6
      config.yaml、环境变量、数据库和 Redis 配置，无需为 V6 清空旧库。
      若旧服务启动的是 sub2api.exe，请将新程序改为该文件名再替换。
 
+更换 2FA
+  完整 Windows 包已内置 tools\change2fa（便携 Python + Camoufox 浏览器）。
+  解压后必须保留该目录，与 sub4api.exe、start.bat 放在同一层。
+  服务器不需要再安装桌面上的 2fachange 项目，也不需要系统 Python。
+  升级时不要只替换 exe；旧服务若按 Windows 服务运行，请停服务后再整体覆盖目录。
+  后台「邮箱管理」→「2FA 授权」→「更换 2FA」使用无头浏览器，成功或失败后关闭浏览器。
+
 普通 OpenAI 请求：将并发从 5 调到 8
   网关没有固定的 5 并发上限。普通用户的初始并发默认是 5，实际请求同时
   受 API Key 所属用户的并发数和所选上游账号的并发数约束。

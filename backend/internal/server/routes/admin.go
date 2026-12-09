@@ -513,6 +513,9 @@ func registerEmailManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) 
 		emails.POST("/:id/refresh", h.Admin.EmailManagement.Refresh)
 		emails.POST("/:id/reauthorize", h.Admin.Reauthorize.ReauthorizeEmail)
 		emails.POST("/batch-reauthorize", h.Admin.Reauthorize.BatchReauthorizeEmails)
+		emails.GET("/:id/change-2fa/log", h.Admin.EmailManagement.GetChange2FALog)
+		emails.POST("/:id/change-2fa/cancel", h.Admin.EmailManagement.CancelChange2FA)
+		emails.POST("/:id/change-2fa", h.Admin.EmailManagement.Change2FA)
 	}
 }
 

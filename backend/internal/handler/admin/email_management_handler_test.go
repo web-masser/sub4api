@@ -102,6 +102,9 @@ func emailManagementRouter(h *EmailManagementHandler) *gin.Engine {
 	r.DELETE("/emails", h.Clear)
 	r.DELETE("/emails/:id", h.Delete)
 	r.POST("/emails/:id/refresh", h.Refresh)
+	r.GET("/emails/:id/change-2fa/log", h.GetChange2FALog)
+	r.POST("/emails/:id/change-2fa/cancel", h.CancelChange2FA)
+	r.POST("/emails/:id/change-2fa", h.Change2FA)
 	return r
 }
 

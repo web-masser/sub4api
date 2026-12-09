@@ -67,6 +67,12 @@ type EmailRecord struct {
 	AuthStatus       string          `json:"auth_status,omitempty"` // "pending" | "authorized" | "failed"
 	AuthError        string          `json:"auth_error,omitempty"`
 	AuthAt           *time.Time      `json:"auth_at,omitempty"`
+	TotpRunStatus    string          `json:"totp_run_status,omitempty"` // idle | running | success | failed
+	TotpError        string          `json:"totp_error,omitempty"`
+	TotpChangedAt    *time.Time      `json:"totp_changed_at,omitempty"`
+	TotpAccountState string          `json:"totp_account_state,omitempty"`
+	TotpPlan         string          `json:"totp_plan,omitempty"`
+	TotpLog          []Change2FALogLine `json:"totp_log,omitempty"`
 	Raw              json.RawMessage `json:"raw,omitempty"`
 	AuthBatchID      string          `json:"auth_batch_id,omitempty"`
 	AuthJobID        string          `json:"auth_job_id,omitempty"`
@@ -145,6 +151,10 @@ func (h *EmailManagementHandler) List(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if err := h.reconcileStaleTotpRunsLocked(c.Request.Context(), state); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	typ, err := normalizeEmailType(c.Query("type"), true)
 	if err != nil {
 		response.BadRequest(c, err.Error())
@@ -153,7 +163,9 @@ func (h *EmailManagementHandler) List(c *gin.Context) {
 	items := make([]EmailRecord, 0, len(state.Items))
 	for _, item := range state.Items {
 		if typ == "" || item.Type == typ {
-			items = append(items, item)
+			listed := item
+			listed.TotpLog = nil
+			items = append(items, listed)
 		}
 	}
 	batches := summarizeEmailBatches(items)

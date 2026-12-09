@@ -27,6 +27,20 @@ export interface Kyon888AuthorizeOptions {
   country?: string
 }
 
+export interface Change2FALogLine {
+  time?: string
+  level?: string
+  message: string
+}
+
+export interface Change2FALogResponse {
+  status?: string
+  error?: string
+  secret?: string
+  running?: boolean
+  logs?: Change2FALogLine[]
+}
+
 /** A persisted mailbox/import record. Sensitive fields are intentionally optional. */
 export interface EmailRecord {
   id: number | string
@@ -55,6 +69,12 @@ export interface EmailRecord {
   batch_id?: string | null
   batch_name?: string | null
   batch_created_at?: string | null
+  totp_run_status?: string | null
+  totp_error?: string | null
+  totp_changed_at?: string | null
+  totp_account_state?: string | null
+  totp_plan?: string | null
+  totp_log?: Change2FALogLine[] | null
   [key: string]: unknown
 }
 
@@ -229,6 +249,43 @@ export async function batchReauthorizeEmails(
   })
 }
 
+/**
+ * Start a headless 2FA rotation SSE stream for one 2FA mailbox record.
+ */
+export async function change2FAEmail(
+  emailId: number | string,
+  proxy?: string | null,
+  signal?: AbortSignal
+): Promise<Response> {
+  const body: Record<string, string> = {}
+  if (proxy && proxy.trim()) {
+    body.proxy = proxy.trim()
+  }
+  return fetch(`/api/v1/admin/emails/${encodeURIComponent(String(emailId))}/change-2fa`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${localStorage.getItem('auth_token')}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(body),
+    signal
+  })
+}
+
+export async function cancelChange2FAEmail(emailId: number | string): Promise<{ cancelled?: boolean; running?: boolean }> {
+  const { data } = await apiClient.post<{ cancelled?: boolean; running?: boolean }>(
+    `/admin/emails/${encodeURIComponent(String(emailId))}/change-2fa/cancel`
+  )
+  return data || {}
+}
+
+export async function getChange2FALog(emailId: number | string): Promise<Change2FALogResponse> {
+  const { data } = await apiClient.get<Change2FALogResponse>(
+    `/admin/emails/${encodeURIComponent(String(emailId))}/change-2fa/log`
+  )
+  return data || { logs: [] }
+}
+
 const emailsAPI = {
   list,
   get,
@@ -242,6 +299,9 @@ const emailsAPI = {
   updateKyon888Config,
   checkKyon888CDK,
   reauthorizeEmail,
-  batchReauthorizeEmails
+  batchReauthorizeEmails,
+  change2FAEmail,
+  cancelChange2FAEmail,
+  getChange2FALog
 }
 export default emailsAPI

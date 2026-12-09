@@ -15,6 +15,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $backend = Join-Path $root 'backend'
 $frontend = Join-Path $root 'frontend'
 $buildRoot = [IO.Directory]::CreateDirectory((Join-Path $root '.cache/windows-build')).FullName
+# Portable SHA256 + bundled 2FA runtime helpers. Avoids Get-FileHash, which is
+# missing in some constrained packaging hosts.
+. (Join-Path $PSScriptRoot 'copy-change2fa.ps1')
 # Prefer the required toolchain already on disk over an older Go on PATH.
 if ($GoExecutable -eq 'go') {
     $goVersion = [regex]::Match((Get-Content -LiteralPath (Join-Path $backend 'go.mod') -Raw), '(?m)^go\s+(\S+)').Groups[1].Value
@@ -106,8 +109,10 @@ $resources = [IO.Directory]::CreateDirectory((Join-Path $stage 'resources')).Ful
 Copy-Item -LiteralPath (Join-Path $backend 'resources/model-pricing') -Destination $resources -Recurse
 & $exe '-version'
 if ($LASTEXITCODE) { throw 'Windows executable smoke test failed' }
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+Copy-Change2FARuntime -StageDir $stage
+Copy-Item -LiteralPath (Join-Path $root 'tools/change2fa/README.txt') -Destination (Join-Path $stage 'tools/change2fa/README.txt') -Force
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
     $entry = $archive.GetEntry('sub4api.exe')
@@ -115,10 +120,16 @@ try {
     foreach ($required in @('start.bat', 'README-zh-CN.txt', 'config.example.yaml', 'LICENSE', 'modeltrace_LICENSE', 'goja_LICENSE')) {
         if (!$archive.GetEntry($required)) { throw "Missing deployment file: $required" }
     }
+    $entryNames = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+    foreach ($required in @('tools/change2fa/change2fa_job.py', 'tools/change2fa/service.py', 'tools/change2fa/python/python.exe')) {
+        if ($entryNames -notcontains $required) { throw "Missing deployment file: $required" }
+    }
     $stream = $entry.Open()
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $packedHash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
     finally { $stream.Dispose(); $sha.Dispose() }
-    if ($packedHash -ne (Get-FileHash -LiteralPath $exe).Hash) { throw 'Packaged executable digest mismatch' }
+    if ($packedHash -ne (Get-FileSha256Hex -Path $exe)) { throw 'Packaged executable digest mismatch' }
 } finally { $archive.Dispose() }
-Get-FileHash -LiteralPath $zip -Algorithm SHA256 | Format-List Path, Hash
+$zipHash = Get-FileSha256Hex -Path $zip
+'Path : {0}' -f $zip
+'Hash : {0}' -f $zipHash
