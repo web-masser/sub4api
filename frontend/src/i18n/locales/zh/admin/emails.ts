@@ -4,6 +4,8 @@ export default {
     description: '导入和管理微软邮箱、2FA 账号、iCloud 邮箱、AC 授权码、CAMODEL 授权码及 kyon888 授权。',
     microsoft: '微软邮箱',
     twofa: '2FA 授权',
+    totpLiveCode: '当前验证码',
+    totpCountdown: '{seconds} 秒后刷新',
     icloud: 'iCloud 邮箱',
     ac: 'AC 授权码',
     camodel: 'CAMODEL 授权码',

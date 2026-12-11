@@ -114,7 +114,7 @@ describe('ModelWhitelistSelector', () => {
     resetPlatformCatalog()
   })
 
-  it.each(['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline'])(
+  it.each(['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'cursor', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline'])(
     'supports upstream sync for %s saved accounts and creation previews',
     (platform) => {
       const wrappers = [
@@ -143,6 +143,63 @@ describe('ModelWhitelistSelector', () => {
       expect(syncUpstreamModelsPreview).not.toHaveBeenCalled()
     }
   )
+
+  it('can unselect and reselect a synced Cursor model without syncing again', async () => {
+    syncUpstreamModels.mockResolvedValue({ models: ['composer-2', 'composer-latest'] })
+    const wrapper = mountSelector({ platform: 'cursor', accountId: 46 })
+    await syncButton(wrapper).trigger('click')
+    await flushPromises()
+    const selection = () => wrapper.emitted<[string[]]>('update:modelValue')!.at(-1)![0]
+    expect(selection()).toEqual(['composer-2', 'composer-latest'])
+    await wrapper.setProps({ modelValue: selection() })
+    await wrapper.get('div.cursor-pointer').trigger('click')
+    expect(findModelRow(wrapper, 'cursor-default').exists()).toBe(true)
+    const toggle = () => findModelRow(wrapper, 'composer-2').get('[data-testid="select-model"]').trigger('click')
+    await toggle()
+    expect(selection()).toEqual(['composer-latest'])
+    await wrapper.setProps({ modelValue: selection() })
+    await toggle()
+    expect(selection()).toEqual(['composer-latest', 'composer-2'])
+    expect(syncUpstreamModels).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ modelValue: [] })
+    await wrapper.findAll('button').find(b => b.text() === 'admin.accounts.fillRelatedModels')!.trigger('click')
+    expect(selection()).toEqual(['cursor-default', 'composer-2', 'composer-latest'])
+    await wrapper.setProps({ accountId: 47, modelValue: [] })
+    expect(wrapper.findAll('[data-testid="select-model"]').map(b => b.text())).toEqual(['cursor-default'])
+    wrapper.unmount()
+  })
+
+  it('discards a late Cursor catalog after switching platform', async () => {
+    const late = deferred<{ models: string[] }>()
+    syncUpstreamModels.mockReturnValue(late.promise)
+    const wrapper = mountSelector({ platform: 'cursor', accountId: 46 })
+    const pending = wrapper.vm.syncUpstreamModels()
+    await wrapper.setProps({ platform: 'openai', modelValue: ['custom-not-in-static-catalog'] })
+    late.resolve({ models: ['old-cursor-only'] })
+    await pending
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await wrapper.get('div.cursor-pointer').trigger('click')
+    const options = wrapper.findAll('[data-testid="select-model"]').map(b => b.text())
+    expect(options).not.toContain('old-cursor-only')
+    expect(options).not.toContain('custom-not-in-static-catalog')
+    expect(options).not.toContain('cursor-default')
+    wrapper.unmount()
+  })
+
+  it('does not apply a Cursor preview fetched with the previous API key', async () => {
+    const pending = deferred<{ models: string[] }>()
+    syncUpstreamModelsPreview.mockReturnValue(pending.promise)
+    const credentials = { platform: 'cursor', type: 'apikey', api_key: 'first-test-key' }
+    const wrapper = mountSelector({ platform: 'cursor', syncCredentials: credentials })
+    const first = wrapper.vm.syncUpstreamModels()
+    await wrapper.setProps({ syncCredentials: { ...credentials, api_key: 'second-test-key' } })
+    pending.resolve({ models: ['previous-account-model'] })
+    await first
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.emitted('upstream-synced')).toBeUndefined()
+    expect(wrapper.vm.isSyncingUpstream).toBe(false)
+    wrapper.unmount()
+  })
 
   it('requires a supported request builder for newly registered platforms', async () => {
     const wrapper = mountSelector({ platform: 'acme_router', accountId: 46 })

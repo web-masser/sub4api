@@ -370,6 +370,8 @@ const defaultClientTab = computed(() => {
       return 'claude'
     case 'typesafe':
       return 'systemone'
+    case 'cursor':
+      return 'cursor-openai'
     default:
       return 'claude'
   }
@@ -506,6 +508,10 @@ const clientTabs = computed((): TabConfig[] => {
       return [
         { id: 'systemone', label: t('keys.useKeyModal.cliTabs.systemOne'), icon: TerminalIcon }
       ]
+    case 'cursor':
+      return [
+        { id: 'cursor-openai', label: t('keys.useKeyModal.cliTabs.openaiApi'), icon: TerminalIcon }
+      ]
     case 'deepseek':
     case 'minimax':
     case 'composite':
@@ -592,6 +598,8 @@ const platformDescription = computed(() => {
         : t('keys.useKeyModal.composite.description')
     case 'typesafe':
       return t('keys.useKeyModal.typesafe.description')
+    case 'cursor':
+      return t('keys.useKeyModal.cursor.description')
     default:
       return t('keys.useKeyModal.description')
   }
@@ -651,6 +659,8 @@ const platformNote = computed(() => {
         : t('keys.useKeyModal.note')
     case 'typesafe':
       return t('keys.useKeyModal.typesafe.note')
+    case 'cursor':
+      return t('keys.useKeyModal.cursor.note')
     default:
       return t('keys.useKeyModal.note')
   }
@@ -781,6 +791,8 @@ const currentFiles = computed((): FileConfig[] => {
   switch (props.platform) {
     case 'typesafe':
       return [generateSystemOneCurl(baseRoot, apiKey)]
+    case 'cursor':
+      return [generateCursorOpenAIFiles(apiBase, apiKey)]
     case 'openai':
       if (activeClientTab.value === 'claude') {
         // Anthropic clients append /v1/messages themselves.
@@ -872,6 +884,48 @@ Invoke-RestMethod -Method Post -Uri "${endpoint}" -Headers $headers -ContentType
   -H "Authorization: Bearer ${apiKey}" \\
   -H "Content-Type: application/json" \\
   --data '${payload}'`
+  }
+}
+
+function generateCursorOpenAIFiles(baseUrl: string, apiKey: string): FileConfig {
+  const endpoint = `${baseUrl}/chat/completions`
+  const payload = {
+    model: 'cursor-default',
+    messages: [{ role: 'user', content: 'Hello from OpenAI-compatible API' }],
+    stream: true,
+    stream_options: { include_usage: true }
+  }
+  const json = JSON.stringify(payload)
+  const shell = activeTab.value
+
+  if (shell === 'powershell') {
+    return {
+      path: 'PowerShell',
+      content: `$headers = @{ Authorization = "Bearer ${apiKey}" }
+$body = @'
+${JSON.stringify(payload, null, 2)}
+'@
+Invoke-RestMethod -Method Post -Uri "${endpoint}" -Headers $headers -ContentType "application/json" -Body $body`
+    }
+  }
+
+  if (shell === 'cmd') {
+    const cmdJSON = json.replace(/"/g, '\\"')
+    return {
+      path: 'Command Prompt',
+      content: `curl -X POST "${endpoint}" ^
+  -H "Authorization: Bearer ${apiKey}" ^
+  -H "Content-Type: application/json" ^
+  --data "${cmdJSON}"`
+    }
+  }
+
+  return {
+    path: 'Terminal',
+    content: `curl -N "${endpoint}" \\
+  -H "Authorization: Bearer ${apiKey}" \\
+  -H "Content-Type: application/json" \\
+  --data '${JSON.stringify(payload, null, 2)}'`
   }
 }
 
@@ -1339,6 +1393,7 @@ function generateRoutedCodexFiles(
     typesafe: 'TypeSafe / Jev',
     command_code: 'Command Code',
     cline: 'Cline',
+    cursor: 'Cursor Cloud Agents',
     composite: 'Composite'
   }
   const label = labels[platform]

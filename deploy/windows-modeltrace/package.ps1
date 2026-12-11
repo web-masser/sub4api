@@ -10,6 +10,11 @@ param(
     [switch]$UseBuiltFrontend
 )
 $ErrorActionPreference = 'Stop'
+# Node and Go write harmless warnings to stderr. PowerShell 7 turns that
+# stream into a terminating error when ErrorActionPreference is Stop.
+if ($PSVersionTable.PSVersion.Major -ge 7) {
+    $PSNativeCommandUseErrorActionPreference = $false
+}
 if ($Version -notmatch '^[0-9]+(\.[0-9]+){2}$') { throw 'Expected a numeric release version' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $backend = Join-Path $root 'backend'
@@ -67,6 +72,12 @@ try {
     $env:GOTMPDIR = [IO.Directory]::CreateDirectory((Join-Path $buildRoot 'tmp')).FullName
     $env:GOCACHE = [IO.Directory]::CreateDirectory((Join-Path $buildRoot 'go-cache')).FullName
     $env:TMP = $env:GOTMPDIR; $env:TEMP = $env:GOTMPDIR
+    if ($env:SUB4API_BUILD_ROOT) {
+        $env:GOTMPDIR = [IO.Directory]::CreateDirectory((Join-Path $env:SUB4API_BUILD_ROOT 'tmp')).FullName
+        $env:GOCACHE = [IO.Directory]::CreateDirectory((Join-Path $env:SUB4API_BUILD_ROOT 'go-cache')).FullName
+        $env:TMP = $env:GOTMPDIR
+        $env:TEMP = $env:GOTMPDIR
+    }
     $env:GOMAXPROCS = [string]$BuildParallelism
     $env:GOROOT = $null
     if (!$env:GOPATH) { $env:GOPATH = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'go' }
@@ -109,6 +120,11 @@ $resources = [IO.Directory]::CreateDirectory((Join-Path $stage 'resources')).Ful
 Copy-Item -LiteralPath (Join-Path $backend 'resources/model-pricing') -Destination $resources -Recurse
 & $exe '-version'
 if ($LASTEXITCODE) { throw 'Windows executable smoke test failed' }
+$bridge = Join-Path $root 'tools\cursor-sdk-bridge\cursor-sdk-bridge.exe'
+if (!(Test-Path -LiteralPath $bridge -PathType Leaf)) {
+    throw "Included-channel bridge missing: $bridge"
+}
+Copy-Item -LiteralPath $bridge -Destination (Join-Path $stage 'cursor-sdk-bridge.exe')
 Copy-Change2FARuntime -StageDir $stage
 Copy-Item -LiteralPath (Join-Path $root 'tools/change2fa/README.txt') -Destination (Join-Path $stage 'tools/change2fa/README.txt') -Force
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -120,6 +136,7 @@ try {
     foreach ($required in @('start.bat', 'README-zh-CN.txt', 'config.example.yaml', 'LICENSE', 'modeltrace_LICENSE', 'goja_LICENSE')) {
         if (!$archive.GetEntry($required)) { throw "Missing deployment file: $required" }
     }
+    if (!$archive.GetEntry('cursor-sdk-bridge.exe')) { throw 'Missing deployment file: cursor-sdk-bridge.exe' }
     $entryNames = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
     foreach ($required in @('tools/change2fa/change2fa_job.py', 'tools/change2fa/service.py', 'tools/change2fa/python/python.exe')) {
         if ($entryNames -notcontains $required) { throw "Missing deployment file: $required" }

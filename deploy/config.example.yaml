@@ -166,6 +166,7 @@ security:
     upstream_hosts:
       - "api.openai.com"
       - "api.anthropic.com"
+      - "api.cursor.com"
       - "api.kimi.com"
       - "api.moonshot.ai"
       - "api.moonshot.cn"

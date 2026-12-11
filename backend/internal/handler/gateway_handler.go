@@ -18,6 +18,7 @@ import (
 	"github.com/MACOS-DO/sub4api/internal/pkg/antigravity"
 	"github.com/MACOS-DO/sub4api/internal/pkg/claude"
 	"github.com/MACOS-DO/sub4api/internal/pkg/ctxkey"
+	"github.com/MACOS-DO/sub4api/internal/pkg/cursorcloud"
 	pkgerrors "github.com/MACOS-DO/sub4api/internal/pkg/errors"
 	"github.com/MACOS-DO/sub4api/internal/pkg/geminicli"
 	"github.com/MACOS-DO/sub4api/internal/pkg/ip"
@@ -1265,6 +1266,10 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		writeModelsList(c, platform, service.OpenAIBPSDefaultModels())
 		return
 	}
+	if platform == service.PlatformCursor {
+		writeModelsList(c, platform, defaultModelIDsForPlatform(platform))
+		return
+	}
 	// Fallback to default models
 	if platform == service.PlatformOpenAI {
 		writeModelsListResponse(c, openai.DefaultModels)
@@ -1386,6 +1391,11 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 		if platform == service.PlatformOpenAIBPS {
 			continue
 		}
+		if platform == service.PlatformCursor && len(schedulablePlatforms) > 0 {
+			if _, linked := schedulablePlatforms[platform]; !linked {
+				continue // no Cursor account to query; explicit public routes are added below
+			}
+		}
 		platformModels := h.gatewayService.GetAvailableModels(ctx, groupID, platform)
 		if len(platformModels) == 0 && (platform != service.PlatformOpenAI || platformModels == nil) {
 			// CN 供应商没有静态默认模型列表（defaultModelIDsForPlatform 的
@@ -1420,6 +1430,10 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 }
 
 func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
+	if platform == service.PlatformCursor {
+		writeModelsListResponse(c, cursorcloud.PublicModels(modelIDs))
+		return
+	}
 	if platform == service.PlatformOpenAI || platform == service.PlatformOpenAIBPS {
 		writeOpenAIModelsList(c, modelIDs)
 		return
@@ -1561,6 +1575,8 @@ func defaultCodexModelIDsForPlatform(platform string) []string {
 
 func defaultModelIDsForPlatform(platform string) []string {
 	switch platform {
+	case service.PlatformCursor:
+		return []string{cursorcloud.DefaultModel}
 	case service.PlatformOpenAIBPS:
 		return service.OpenAIBPSDefaultModels()
 	case service.PlatformOpenAI:
@@ -1593,7 +1609,9 @@ func defaultModelIDsForPlatform(platform string) []string {
 			// TypeSafe is deliberately skipped: jev-latest only works through
 			// /v1/systemone, so the static fallback never advertises it to LLM
 			// clients. compositeAvailableModels lists it when the group can serve it.
-			if concretePlatform == service.PlatformTypeSafe {
+			// Cursor models are account-scoped. Only advertise them through a
+			// configured account or explicit route, never the global fallback.
+			if concretePlatform == service.PlatformTypeSafe || concretePlatform == service.PlatformCursor {
 				continue
 			}
 			for _, id := range defaultModelIDsForPlatform(concretePlatform) {

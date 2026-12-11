@@ -201,6 +201,19 @@ func responsesItemWire(item *ResponsesOutput) map[string]any {
 		m["call_id"] = item.CallID
 		m["execution"] = "client"
 		m["arguments"] = toolSearchCallArgumentsJSON(item.Arguments)
+	case "local_shell_call", "shell_call":
+		// Codex executes these items from action, not from function_call arguments.
+		m["call_id"] = item.CallID
+		if len(item.NativePayload) > 0 {
+			m["action"] = json.RawMessage(item.NativePayload)
+		}
+	case "apply_patch_call":
+		// The client applies operation.path and operation.diff. A function_call
+		// with the same name is ignored by the Responses apply_patch harness.
+		m["call_id"] = item.CallID
+		if len(item.NativePayload) > 0 {
+			m["operation"] = json.RawMessage(item.NativePayload)
+		}
 	}
 	return m
 }

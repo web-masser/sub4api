@@ -1110,7 +1110,7 @@ func decodeUpstreamBillingProbeSnapshot(extra map[string]any) *UpstreamBillingPr
 // cannot turn the probe on.
 func IsUpstreamBillingProbeIdentity(platform, accountType string) bool {
 	// Sub4API: OpenAI BPS has no upstream billing endpoint to probe.
-	return accountType == AccountTypeAPIKey && platform != PlatformOpenAIBPS && domain.IsConcretePlatform(platform)
+	return accountType == AccountTypeAPIKey && platform != PlatformOpenAIBPS && platform != PlatformCursor && domain.IsConcretePlatform(platform)
 }
 
 func isUpstreamBillingProbeAccount(account *Account) bool {

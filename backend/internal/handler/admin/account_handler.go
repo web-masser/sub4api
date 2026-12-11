@@ -22,6 +22,7 @@ import (
 	"github.com/MACOS-DO/sub4api/internal/handler/dto"
 	"github.com/MACOS-DO/sub4api/internal/pkg/antigravity"
 	"github.com/MACOS-DO/sub4api/internal/pkg/claude"
+	"github.com/MACOS-DO/sub4api/internal/pkg/cursorcloud"
 	infraerrors "github.com/MACOS-DO/sub4api/internal/pkg/errors"
 	"github.com/MACOS-DO/sub4api/internal/pkg/geminicli"
 	"github.com/MACOS-DO/sub4api/internal/pkg/openai"
@@ -3169,6 +3170,10 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 		return
 	}
 
+	if account.Platform == service.PlatformCursor {
+		response.Success(c, cursorcloud.PublicModels(account.CursorPublicModelIDs()))
+		return
+	}
 	// TypeSafe accounts serve only the native System One model.
 	if account.IsTypeSafe() {
 		response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})

@@ -284,6 +284,12 @@
           }
         ]
       }
+    },
+    {
+      "id": "cursor",
+      "display_name": "Cursor Cloud Agents",
+      "gateway": "openai",
+      "cn_provider": false
     }
   ],
   "composite_precedence": [
@@ -300,6 +306,7 @@
     "typesafe",
     "command_code",
     "cline",
+    "cursor",
     "openai_bps"
   ]
 }

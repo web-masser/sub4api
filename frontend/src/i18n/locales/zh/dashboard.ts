@@ -184,11 +184,16 @@ export default {
         codexCliWs: 'Codex CLI (WebSocket)',
         grokCli: 'Grok CLI',
         systemOne: 'System One',
+        openaiApi: 'OpenAI API',
         opencode: 'OpenCode'
       },
       typesafe: {
         description: '通过 TypeSafe 原生 System One 端点调用 Jev。',
         note: 'System One 不支持流式请求，也不兼容 Chat Completions、Responses、Claude Code 或 Codex 客户端。'
+      },
+      cursor: {
+        description: 'Cursor Cloud Agents 通过 OpenAI 兼容的 Chat Completions 或 Responses 接口接入。网关 API Key 只用于访问本网关，Cursor API Key 仅保存在服务端账号配置中。',
+        note: 'Cursor 请求会在云端创建 Agent 运行，可能产生上游费用。网关只返回 OpenAI JSON/SSE，不开放 Cursor 的仓库、环境、Secrets、Workers 等原生管理接口。'
       },
       antigravity: {
         description: '为 Antigravity 分组配置 API 访问。请根据您使用的客户端选择对应的配置方式。',

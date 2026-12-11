@@ -555,6 +555,10 @@ type ResponsesOutput struct {
 	// type=custom_tool_call（custom/freeform 工具，input 为自由文本）
 	Input string `json:"input,omitempty"`
 
+	// NativePayload is the action or operation object for local_shell_call,
+	// shell_call, and apply_patch_call. It is not the web_search action.
+	NativePayload json.RawMessage `json:"-"`
+
 	// type=web_search_call
 	Action *WebSearchAction `json:"action,omitempty"`
 }
@@ -562,7 +566,8 @@ type ResponsesOutput struct {
 // MarshalJSON keeps message and tool_search_call items consistent with their
 // streamed representation. Other output types retain their default encoding.
 func (o ResponsesOutput) MarshalJSON() ([]byte, error) {
-	if o.Type == "message" || o.Type == "tool_search_call" {
+	switch o.Type {
+	case "message", "tool_search_call", "local_shell_call", "shell_call", "apply_patch_call":
 		return json.Marshal(responsesItemWire(&o))
 	}
 	type responsesOutputAlias ResponsesOutput

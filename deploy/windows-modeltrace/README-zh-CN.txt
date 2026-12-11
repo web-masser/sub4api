@@ -20,7 +20,13 @@ Sub4API · Windows x64 · ModelTrace V6
   4. 升级已有实例：先停止服务，备份原程序、配置、数据库及数据目录。
      仅用包内的 sub4api.exe 替换旧程序，在原目录按原方式启动；保留
      config.yaml、环境变量、数据库和 Redis 配置，无需为 V6 清空旧库。
-     若旧服务启动的是 sub2api.exe，请将新程序改为该文件名再替换。
+  若旧服务启动的是 sub2api.exe，请将新程序改为该文件名再替换。
+
+Grok Included 通道
+  grok-4.5、grok-4.6、grok-4.7 走本机 cursor-sdk-bridge.exe，不走需要 On-demand 的
+  Cloud Agents。解压后该文件必须和 sub4api.exe 在同一目录。升级时不要只替换
+  sub4api.exe；把新包里的 cursor-sdk-bridge.exe 一起放到原目录。
+  请求带 tools 时，函数调用交还给调用方执行。没带 tools 时，模型可以在网关机器上写文件并执行 shell。
 
 更换 2FA
   完整 Windows 包已内置 tools\change2fa（便携 Python + Camoufox 浏览器）。

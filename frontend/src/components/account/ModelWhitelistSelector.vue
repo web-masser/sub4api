@@ -189,15 +189,8 @@ const searchQuery = ref('')
 const customModel = ref('')
 const isComposing = ref(false)
 const isSyncingUpstream = ref(false)
+const cursorCatalog = ref<string[]>([])
 let upstreamSyncVersion = 0
-
-watch(
-  () => props.accountId,
-  () => {
-    upstreamSyncVersion += 1
-    isSyncingUpstream.value = false
-  }
-)
 
 onUnmounted(() => {
   upstreamSyncVersion += 1
@@ -231,7 +224,26 @@ const canSyncUpstream = computed(() => {
   return false
 })
 
+const isCursorAccount = computed(() => normalizedPlatforms.value.length === 1 && normalizedPlatforms.value[0] === 'cursor')
+const cursorPreviewKey = computed(() =>
+  isCursorAccount.value && !props.accountId ? props.syncCredentials?.api_key : undefined
+)
+// A creation preview has no account ID: a changed Cursor key is a new catalog
+// boundary too. Late results must not populate the next draft.
+watch(
+  [() => props.accountId, isCursorAccount, cursorPreviewKey],
+  () => {
+    upstreamSyncVersion += 1
+    isSyncingUpstream.value = false
+    cursorCatalog.value = []
+  }
+)
+
 const availableOptions = computed(() => {
+  if (isCursorAccount.value) {
+    const ids = new Set([...getModelsByPlatform('cursor'), ...cursorCatalog.value, ...props.modelValue])
+    return Array.from(ids, value => ({ value, label: value }))
+  }
   if (normalizedPlatforms.value.length === 0) {
     return allModels
   }
@@ -260,6 +272,7 @@ const toggleDropdown = () => {
 }
 
 const removeModel = (model: string) => {
+  if (isCursorAccount.value && !cursorCatalog.value.includes(model)) cursorCatalog.value.push(model)
   emit('update:modelValue', props.modelValue.filter(m => m !== model))
 }
 
@@ -300,6 +313,10 @@ const handleEnter = () => {
 }
 
 const fillRelated = () => {
+  if (isCursorAccount.value) {
+    emit('update:modelValue', availableOptions.value.map(model => model.value))
+    return
+  }
   const newModels = [...props.modelValue]
   for (const platform of normalizedPlatforms.value) {
     for (const model of getModelsByPlatform(platform)) {
@@ -336,6 +353,7 @@ const syncUpstreamModels = async () => {
     }
 
     const upstreamModels = result.models.map(model => model.trim()).filter(Boolean)
+    if (isCursorAccount.value) cursorCatalog.value = upstreamModels
     if (upstreamModels.length === 0) {
       appStore.showInfo(t('admin.accounts.syncUpstreamModelsEmpty'))
       return
@@ -391,6 +409,7 @@ const syncUpstreamModels = async () => {
 defineExpose({ syncUpstreamModels, isSyncingUpstream })
 
 const clearAll = () => {
+  if (isCursorAccount.value) cursorCatalog.value = [...new Set([...cursorCatalog.value, ...props.modelValue])]
   emit('update:modelValue', [])
 }
 

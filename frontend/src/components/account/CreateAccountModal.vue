@@ -49,7 +49,7 @@
         <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
           <label class="input-label mb-0">{{ t('admin.accounts.accountName') }}</label>
           <UpstreamGroupSyncButton
-            v-if="form.type === 'apikey'"
+            v-if="form.type === 'apikey' && form.platform !== 'cursor'"
             v-model:name="form.name"
             v-model:notes="form.notes"
             :source="upstreamGroupSource"
@@ -186,6 +186,10 @@
           >
             <PlatformIcon platform="typesafe" size="sm" />
             TypeSafe / Jev
+          </button>
+          <button type="button" @click="form.platform = 'cursor'" data-testid="platform-cursor"
+            :class="['flex flex-1 items-center justify-center rounded-md px-4 py-2.5 text-sm font-medium', form.platform === 'cursor' ? 'bg-white shadow-sm dark:bg-dark-600' : 'text-gray-600 dark:text-gray-400']">
+            Cursor Cloud Agents
           </button>
         </div>
         <!-- 国产厂商：Kimi / Zhipu GLM / DeepSeek / MiniMax -->
@@ -1563,6 +1567,7 @@
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
             v-model="apiKeyBaseUrl"
+            :readonly="form.platform === 'cursor'"
             type="text"
             class="input"
             :placeholder="apiKeyBaseUrlPlaceholder"
@@ -1622,6 +1627,7 @@
 
         <!-- 上游倍率自动探测：全部 API-key 平台可用（所在区块已限定 apikey 类型） -->
         <div
+          v-if="form.platform !== 'cursor'"
           class="flex items-center justify-between gap-4 border-t border-gray-200 pt-4 dark:border-dark-600"
         >
           <div>
@@ -4340,14 +4346,14 @@ const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefin
 const baseUrlHint = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
-  if (form.platform === 'grok' || form.platform === 'typesafe') return ''
+  if (form.platform === 'grok' || form.platform === 'typesafe' || form.platform === 'cursor') return ''
   return t('admin.accounts.baseUrlHint')
 })
 
 const apiKeyHint = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.openai.apiKeyHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.apiKeyHint')
-  if (form.platform === 'typesafe') return t('admin.accounts.upstream.apiKeyHint')
+  if (form.platform === 'typesafe' || form.platform === 'cursor') return t('admin.accounts.upstream.apiKeyHint')
   // Grok 与多协议供应商没有对应的说明文案；通用文案指 Claude Console Key。
   if (form.platform === 'grok' || isMultiProtocolPlatform.value) return ''
   return t('admin.accounts.apiKeyHint')
@@ -4360,6 +4366,8 @@ const apiKeyBaseUrlPlaceholder = computed(() => {
     return defaultCNBaseUrl(form.platform, mode, apiProtocol.value) || 'https://api.example.com'
   }
   switch (form.platform) {
+    case 'cursor':
+      return 'https://api.cursor.com'
     case 'openai':
       return 'https://api.openai.com'
     case 'gemini':
@@ -4392,6 +4400,8 @@ const apiKeyValuePlaceholder = computed(() => {
       return 'sk-...'
     case 'typesafe':
       return 'ts-...'
+    case 'cursor':
+      return 'Cursor API key'
     default:
       return isMultiProtocolPlatform.value ? 'sk-...' : 'sk-ant-...'
   }
@@ -5298,7 +5308,12 @@ watch(
     allowedModels.value = []
     upstreamModelsPreviewed.value = false
     modelMappings.value = []
-    if (newPlatform === 'typesafe') {
+    if (newPlatform === 'cursor') {
+      form.type = 'apikey'
+      accountCategory.value = 'apikey'
+      apiKeyBaseUrl.value = apiKeyBaseUrlPlaceholder.value
+      modelRestrictionMode.value = 'whitelist'
+    } else if (newPlatform === 'typesafe') {
       accountCategory.value = 'apikey'
       // Grok 等平台会把模式切到映射；TypeSafe 只用白名单写入 jev-latest。
       modelRestrictionMode.value = 'whitelist'
@@ -5699,6 +5714,12 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
     return false
   }
 }
+
+// A key entered in the creation form must never follow the user across the
+// Cursor boundary. Leave switches between all existing providers unchanged.
+watch(() => form.platform === 'cursor', () => {
+  apiKeyValue.value = ''
+}, { flush: 'sync' })
 
 const submitCreateAccount = async (payload: CreateAccountRequest) => {
   submitting.value = true
@@ -6326,7 +6347,7 @@ const handleSubmit = async () => {
 
   // Build credentials with optional model mapping
   const credentials: Record<string, unknown> = {
-    base_url: apiKeyBaseUrl.value.trim() || defaultBaseUrl,
+    base_url: form.platform === 'cursor' ? apiKeyBaseUrlPlaceholder.value : apiKeyBaseUrl.value.trim() || defaultBaseUrl,
     api_key: apiKeyValue.value.trim()
   }
   if (form.platform === 'gemini' && isOfficialGeminiBaseUrl(apiKeyBaseUrl.value)) {
@@ -6439,8 +6460,8 @@ const handleSubmit = async () => {
     ...form,
     group_ids: form.group_ids,
     extra: withUpstreamRequestIdHeader(extra),
-    upstream_billing_probe_enabled: upstreamBillingAutoProbeEnabled.value,
-    upstream_billing_group_sync_enabled: upstreamGroupSyncEnabled.value,
+    upstream_billing_probe_enabled: form.platform !== 'cursor' && upstreamBillingAutoProbeEnabled.value,
+    upstream_billing_group_sync_enabled: form.platform !== 'cursor' && upstreamGroupSyncEnabled.value,
     auto_pause_on_expired: autoPauseOnExpired.value
   })
 }

@@ -1268,12 +1268,16 @@ func hashSensitiveValueForLog(raw string) string {
 
 // GetAccessToken gets the access token for an OpenAI account
 func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Account) (string, string, error) {
-	if account.IsShadow() {
+	if account.IsShadow() && account.Platform != PlatformCursor {
 		credAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 		if err != nil {
 			return "", "", err
 		}
 		account = credAccount
+	}
+	// Cursor uses endpoint-bound Basic authentication, never the shared bearer path.
+	if account.Platform == PlatformCursor {
+		return "", "", errCursorBearerUnsupported
 	}
 	switch account.Type {
 	case AccountTypeOAuth:

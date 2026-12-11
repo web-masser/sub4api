@@ -2400,6 +2400,7 @@ func setDefaults() {
 	viper.SetDefault("security.url_allowlist.upstream_hosts", []string{
 		"api.openai.com",
 		"api.anthropic.com",
+		"api.cursor.com",
 		"api.kimi.com",
 		"api.kimi.ai",
 		"api.moonshot.ai",

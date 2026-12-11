@@ -183,11 +183,16 @@ export default {
         codexCliWs: 'Codex CLI (WebSocket)',
         grokCli: 'Grok CLI',
         systemOne: 'System One',
+        openaiApi: 'OpenAI API',
         opencode: 'OpenCode',
       },
       typesafe: {
         description: 'Call Jev through the native TypeSafe System One endpoint.',
         note: 'System One is non-streaming and is not compatible with Chat Completions, Responses, Claude Code, or Codex clients.',
+      },
+      cursor: {
+        description: 'Use Cursor Cloud Agents through the OpenAI-compatible Chat Completions or Responses endpoints. The gateway API key is only for this gateway; the Cursor API key stays in the server-side account configuration.',
+        note: 'Each Cursor request creates a cloud Agent run and may incur upstream charges. The gateway returns only OpenAI JSON/SSE and does not expose Cursor-native repositories, environments, secrets, workers, or lifecycle management.',
       },
       antigravity: {
         description: 'Configure API access for Antigravity group. Select the configuration method based on your client.',

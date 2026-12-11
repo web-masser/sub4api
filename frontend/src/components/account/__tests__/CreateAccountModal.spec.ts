@@ -12,6 +12,7 @@ const {
   probeUpstreamBillingMock,
   previewUpstreamGroup,
   syncUpstreamModelsMock,
+  syncCursorPreview,
   showWarningMock,
   importCodexSessionMock,
   createOpenAICodexPATMock,
@@ -21,6 +22,7 @@ const {
   probeUpstreamBillingMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   syncUpstreamModelsMock: vi.fn(),
+  syncCursorPreview: vi.fn(),
   showWarningMock: vi.fn(),
   importCodexSessionMock: vi.fn(),
   createOpenAICodexPATMock: vi.fn(),
@@ -69,6 +71,7 @@ vi.mock('@/api/admin', () => ({
 
 vi.mock('@/api/admin/accounts', () => ({
   getAntigravityDefaultModelMapping: vi.fn().mockResolvedValue([]),
+  accountsAPI: { syncUpstreamModelsPreview: syncCursorPreview },
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -144,7 +147,7 @@ const ModelWhitelistSelectorStub = defineComponent({
   >models</button>`,
 })
 
-function mountModal(groups: any[] = []) {
+function mountModal(groups: any[] = [], useRealWhitelist = false) {
   return mount(CreateAccountModal, {
     props: { show: true, proxies: [], groups },
     global: {
@@ -158,7 +161,7 @@ function mountModal(groups: any[] = []) {
         ProxySelector: true,
         ProxyAdBanner: true,
         GroupSelector: GroupSelectorStub,
-        ModelWhitelistSelector: ModelWhitelistSelectorStub,
+        ModelWhitelistSelector: useRealWhitelist ? false : ModelWhitelistSelectorStub,
         QuotaLimitCard: true,
       },
     },
@@ -823,6 +826,59 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(payload?.credentials).not.toHaveProperty('protocol_rules')
     expect(payload?.credentials?.api_base_urls).not.toHaveProperty('responses')
     expect(payload?.credentials?.api_base_urls).not.toHaveProperty('anthropic')
+  })
+
+  it('saves the reselected Cursor model on an API-key account without the upstream billing probe', async () => {
+    syncCursorPreview.mockResolvedValueOnce({ models: ['composer-2', 'composer-latest'] })
+    const wrapper = mountModal([], true)
+    await selectButtonByText(wrapper, 'Cursor Cloud Agents')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('cursor')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('cursor-key')
+
+    expect(wrapper.find('[data-testid="upstream-billing-auto-probe"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+    await flushPromises()
+    expect(syncCursorPreview).toHaveBeenCalledWith(expect.objectContaining({
+      platform: 'cursor', type: 'apikey', api_key: 'cursor-key', base_url: 'https://api.cursor.com'
+    }))
+    const selector = wrapper.getComponent({ name: 'ModelWhitelistSelector' })
+    await selector.get('div.cursor-pointer').trigger('click')
+    const toggle = async (id: string) => {
+      const options = selector.findAll('[data-testid="select-model"]')
+      const row = options.find(b => b.get('span.truncate').text() === id)
+      expect(row, `expected ${id} in ${options.map(b => b.text()).join(', ')}`).toBeDefined()
+      await row!.trigger('click')
+    }
+    await toggle('composer-latest')
+    await toggle('composer-2')
+    await toggle('composer-latest')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    const payload = createAccountMock.mock.calls[0]?.[0]
+    expect(payload?.platform).toBe('cursor')
+    expect(payload?.type).toBe('apikey')
+    expect(payload?.credentials).toMatchObject({
+      api_key: 'cursor-key',
+      base_url: 'https://api.cursor.com',
+      model_mapping: { 'composer-latest': 'composer-latest' }
+    })
+    expect(payload?.upstream_billing_probe_enabled).toBe(false)
+    expect(probeUpstreamBillingMock).not.toHaveBeenCalled()
+  })
+
+  it('does not carry an unsaved API key across the Cursor provider boundary', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    const password = () => wrapper.get<HTMLInputElement>('form#create-account-form input[type="password"]')
+    await password().setValue('test-openai-only')
+    await selectButtonByText(wrapper, 'Cursor Cloud Agents')
+    expect(password().element.value).toBe('')
+    await password().setValue('test-cursor-only')
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    expect(password().element.value).toBe('')
   })
 
   it('submits adaptive Kimi protocol endpoints', async () => {

@@ -1374,6 +1374,17 @@ func extractCustomToolCallInput(arguments string) string {
 // 的调用会还原为 tool_search_call 项；namespaceTools 是 namespace 子工具的摊平名
 // 映射（见 NamespaceToolNames），命中的调用还原为带 namespace 字段的 function_call 项。
 func ChatCompletionsResponseToResponses(resp *ChatCompletionsResponse, model string, customTools, functionTools map[string]bool, toolSearch bool, namespaceTools map[string]NamespacedToolName) *ResponsesResponse {
+	return chatCompletionsResponseToResponses(resp, model, customTools, functionTools, toolSearch, namespaceTools, nil)
+}
+
+// ChatCompletionsResponseToResponsesNative is the same conversion, and it
+// restores local_shell, shell, and apply_patch to the Responses item types
+// the client executes.
+func ChatCompletionsResponseToResponsesNative(resp *ChatCompletionsResponse, model string, customTools, functionTools map[string]bool, toolSearch bool, namespaceTools map[string]NamespacedToolName, nativeTools map[string]string) *ResponsesResponse {
+	return chatCompletionsResponseToResponses(resp, model, customTools, functionTools, toolSearch, namespaceTools, nativeTools)
+}
+
+func chatCompletionsResponseToResponses(resp *ChatCompletionsResponse, model string, customTools, functionTools map[string]bool, toolSearch bool, namespaceTools map[string]NamespacedToolName, nativeTools map[string]string) *ResponsesResponse {
 	id := ""
 	if resp != nil {
 		id = resp.ID
@@ -1410,7 +1421,7 @@ func ChatCompletionsResponseToResponses(resp *ChatCompletionsResponse, model str
 
 	if len(resp.Choices) > 0 {
 		choice := resp.Choices[0]
-		out.Output = chatMessageToResponsesOutput(choice.Message, customTools, functionTools, toolSearch, namespaceTools)
+		out.Output = chatMessageToResponsesOutputNative(choice.Message, customTools, functionTools, toolSearch, namespaceTools, nativeTools)
 		if choice.FinishReason == "length" {
 			out.Status = "incomplete"
 			out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
@@ -1433,6 +1444,10 @@ func chatServiceTier(resp *ChatCompletionsResponse) string {
 }
 
 func chatMessageToResponsesOutput(message ChatMessage, customTools, functionTools map[string]bool, toolSearch bool, namespaceTools map[string]NamespacedToolName) []ResponsesOutput {
+	return chatMessageToResponsesOutputNative(message, customTools, functionTools, toolSearch, namespaceTools, nil)
+}
+
+func chatMessageToResponsesOutputNative(message ChatMessage, customTools, functionTools map[string]bool, toolSearch bool, namespaceTools map[string]NamespacedToolName, nativeTools map[string]string) []ResponsesOutput {
 	var outputs []ResponsesOutput
 	reasoning := message.reasoningText()
 	if reasoning != "" {
@@ -1467,6 +1482,10 @@ func chatMessageToResponsesOutput(message ChatMessage, customTools, functionTool
 		arguments := toolCall.Function.Arguments
 		if strings.TrimSpace(arguments) == "" {
 			arguments = "{}"
+		}
+		if item, ok := NativeResponsesCall(nativeToolKind(toolCall.Function.Name, nativeTools), toolCall.ID, generateItemID(), arguments); ok {
+			outputs = append(outputs, item)
+			continue
 		}
 		if customName, ok := customToolCallName(toolCall.Function.Name, customTools, functionTools, namespaceTools); ok {
 			outputs = append(outputs, ResponsesOutput{
@@ -1655,9 +1674,17 @@ type ChatCompletionsToResponsesStreamState struct {
 	// codex 按 namespace+name 路由。
 	NamespaceTools map[string]NamespacedToolName
 
+	// NativeTools maps a client tool name to local_shell, shell, or apply_patch.
+	// Those calls are restored as the Responses item type the client executes.
+	NativeTools map[string]string
+
 	// toolIsCustom 记录每个工具调用宣告时的类型判定，保证 added/done 事件的
 	// 项类型一致。
 	toolIsCustom map[int]bool
+
+	// toolIsNative records a built-in shell or apply_patch call. Its item is
+	// closed with action or operation, not function_call arguments.
+	toolIsNative map[int]bool
 
 	// toolIsToolSearch 记录工具调用是否判定为 tool_search 代理调用。
 	toolIsToolSearch map[int]bool
@@ -1684,6 +1711,7 @@ func NewChatCompletionsToResponsesStreamState(model string) *ChatCompletionsToRe
 		ToolOutputIndex:  make(map[int]int),
 		toolIsCustom:     make(map[int]bool),
 		toolIsToolSearch: make(map[int]bool),
+		toolIsNative:     make(map[int]bool),
 		toolNamespace:    make(map[int]NamespacedToolName),
 		toolAnnounced:    make(map[int]bool),
 	}
@@ -1703,6 +1731,9 @@ func (state *ChatCompletionsToResponsesStreamState) ValidateToolCallArguments() 
 			continue
 		}
 		if state.toolIsCustom[idx] || state.toolIsToolSearch[idx] {
+			continue
+		}
+		if state.toolIsNative[idx] {
 			continue
 		}
 		arguments := strings.TrimSpace(toolCall.Function.Arguments)
@@ -1834,7 +1865,7 @@ func ChatCompletionsChunkToResponsesEvents(
 				// arguments 是包裹 input 的 JSON 片段，无法增量还原为自由文本
 				// 输入，缓冲整份 arguments 收尾时一次性下发（见 closeChatToolItems）；
 				// tool_search 调用同样收尾时随 output_item.done 全量下发。
-				if state.toolAnnounced[idx] && !state.toolIsCustom[idx] && !state.toolIsToolSearch[idx] {
+				if state.toolAnnounced[idx] && !state.toolIsCustom[idx] && !state.toolIsToolSearch[idx] && !state.toolIsNative[idx] {
 					events = append(events, chatToResponsesEvent(state, "response.function_call_arguments.delta", &ResponsesStreamEvent{
 						OutputIndex: state.ToolOutputIndex[idx],
 						ItemID:      state.ToolItemIDs[idx],
@@ -2074,10 +2105,27 @@ func announceChatToolItem(
 	if state.toolAnnounced[idx] {
 		return nil
 	}
-	if !force && stored.Function.Name == "" && (len(state.CustomTools) > 0 || len(state.FunctionTools) > 0 || state.ToolSearchDeclared || len(state.NamespaceTools) > 0) {
+	kind := nativeToolKind(stored.Function.Name, state.NativeTools)
+	if kind != "" && !force {
+		return nil
+	}
+	if !force && stored.Function.Name == "" && (len(state.CustomTools) > 0 || len(state.FunctionTools) > 0 || state.ToolSearchDeclared || len(state.NamespaceTools) > 0 || len(state.NativeTools) > 0) {
 		return nil
 	}
 	state.toolAnnounced[idx] = true
+	if kind != "" {
+		state.toolIsNative[idx] = true
+		arguments := stored.Function.Arguments
+		if strings.TrimSpace(arguments) == "" {
+			arguments = "{}"
+		}
+		item, _ := NativeResponsesCall(kind, stored.ID, state.ToolItemIDs[idx], arguments)
+		item.Status = "in_progress"
+		return []ResponsesStreamEvent{chatToResponsesEvent(state, "response.output_item.added", &ResponsesStreamEvent{
+			OutputIndex: state.ToolOutputIndex[idx],
+			Item:        &item,
+		})}
+	}
 	customName, isCustom := customToolCallName(stored.Function.Name, state.CustomTools, state.FunctionTools, state.NamespaceTools)
 	isToolSearch := !isCustom && state.ToolSearchDeclared && stored.Function.Name == toolSearchProxyName
 	state.toolIsCustom[idx] = isCustom
@@ -2148,6 +2196,18 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 			arguments = "{}"
 		}
 		outputIndex := state.ToolOutputIndex[i]
+		if state.toolIsNative[i] {
+			kind := nativeToolKind(toolCall.Function.Name, state.NativeTools)
+			item, ok := NativeResponsesCall(kind, toolCall.ID, itemID, arguments)
+			if !ok {
+				continue
+			}
+			events = append(events, chatToResponsesEvent(state, "response.output_item.done", &ResponsesStreamEvent{
+				OutputIndex: outputIndex,
+				Item:        &item,
+			}))
+			continue
+		}
 		if state.toolIsCustom[i] {
 			// custom 调用按 custom_tool_call 生命周期收尾：input 在此处一次性下发
 			// （流中不产出增量，见 ChatCompletionsChunkToResponsesEvents）。
@@ -2258,6 +2318,16 @@ func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutp
 		arguments := toolCall.Function.Arguments
 		if strings.TrimSpace(arguments) == "" {
 			arguments = "{}"
+		}
+		if kind := nativeToolKind(toolCall.Function.Name, state.NativeTools); kind != "" {
+			itemID := state.ToolItemIDs[i]
+			if itemID == "" {
+				itemID = generateItemID()
+			}
+			if item, ok := NativeResponsesCall(kind, toolCall.ID, itemID, arguments); ok {
+				outputs = append(outputs, item)
+				continue
+			}
 		}
 		if state.toolIsCustom[i] {
 			outputs = append(outputs, ResponsesOutput{

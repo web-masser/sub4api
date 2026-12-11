@@ -36,8 +36,8 @@ func TestGatewayRoutesRejectConflictingFieldsMountedOnEveryGatewayRoute(t *testi
 	for _, chain := range []string{
 		`gateway.Use(rejectConflictingFields)` + "\n\t" + `gateway.Use(compositeTarget)`,
 		`gemini.Use(rejectConflictingFields)` + "\n\t" + `gemini.Use(compositeGeminiTarget)`,
-		`groupModelAllowlist, rejectConflictingFields, compositeTarget, openAIBPSEndpointGuard, requireGroupAnthropic, handler)`,
-		`groupModelAllowlist, rejectConflictingFields, compositeTarget, openAIBPSEndpointGuard, requireGroupAnthropic)`,
+		`groupModelAllowlist, rejectConflictingFields, compositeTarget, cursorCloudEndpointGuard, openAIBPSEndpointGuard, requireGroupAnthropic, handler)`,
+		`groupModelAllowlist, rejectConflictingFields, compositeTarget, cursorCloudEndpointGuard, openAIBPSEndpointGuard, requireGroupAnthropic)`,
 	} {
 		require.Contains(t, source, chain)
 	}

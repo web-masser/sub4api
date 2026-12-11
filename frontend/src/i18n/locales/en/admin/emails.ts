@@ -4,6 +4,8 @@ export default {
     description: 'Import and manage Microsoft, 2FA, iCloud, AC, CAMODEL and kyon888 mailbox authorization data.',
     microsoft: 'Microsoft mailboxes',
     twofa: '2FA authorization',
+    totpLiveCode: 'Current verification code',
+    totpCountdown: 'Refreshes in {seconds}s',
     icloud: 'iCloud mailboxes',
     ac: 'AC authorization codes',
     camodel: 'CAMODEL authorization codes',
