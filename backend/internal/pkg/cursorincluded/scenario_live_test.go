@@ -193,38 +193,6 @@ func TestIncludedLiveScenarios(t *testing.T) {
 		}
 	})
 
-	t.Run("builtin_file_and_shell", func(t *testing.T) {
-		callCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
-		defer cancel()
-		dir, err := WorkspaceForKey(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = os.Remove(filepath.Join(dir, "probe.txt"))
-		text, usage, err := askGrok(callCtx, key, []map[string]string{{
-			"role": "user", "content": "Use your file tools to create probe.txt in the current working directory. The file contents must be exactly included-file-ok and nothing else. Then run a shell command that prints SHELL-OK. When both are finished, reply with exactly: FILE-DONE SHELL-OK",
-		}})
-		path := findNamed(dir, "probe.txt")
-		contents := ""
-		if path != "" {
-			raw, readErr := os.ReadFile(path)
-			contents = strings.TrimSpace(string(raw))
-			if readErr != nil {
-				contents = "read error: " + readErr.Error()
-			}
-		}
-		scenarioLog("builtin_file err=%v file=%q contents=%q text=%q %s", err, path, contents, preview(text), usageLine(usage))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if contents != "included-file-ok" {
-			t.Fatalf("probe.txt = %q (path %q)", contents, path)
-		}
-		if !strings.Contains(text, "SHELL-OK") {
-			t.Fatalf("shell reply = %q", text)
-		}
-	})
-
 	t.Run("context_100k", func(t *testing.T) {
 		corpus, needle := largeCorpus()
 		scenarioLog("corpus chars=%d needle_record=%d", len(corpus), needle)
@@ -313,62 +281,6 @@ func askResponses(ctx context.Context, key, input string) (string, *cursorcloud.
 	return strings.TrimSpace(*run.Result), usage, nil
 }
 
-func runWithDefaultTools(ctx context.Context, key, cwd, prompt string) (string, [][]byte, error) {
-	ep, err := ensureBridge(ctx)
-	if err != nil {
-		return "", nil, err
-	}
-	body, err := json.Marshal(map[string]any{
-		"options": map[string]any{
-			"apiKey": key,
-			"model": map[string]any{
-				"id":     "grok-4.7",
-				"params": IncludedParams("grok-4.7"),
-			},
-			"local": map[string]any{
-				"cwd":            []string{cwd},
-				"autoReview":     false,
-				"sandboxOptions": map[string]any{"enabled": false},
-			},
-		},
-	})
-	if err != nil {
-		return "", nil, err
-	}
-	created, err := ep.postJSON(ctx, "/sdk.v1.SdkAgentService/CreateAgent", body)
-	if err != nil {
-		return "", nil, err
-	}
-	agentID := gjson.GetBytes(created, "agentId").String()
-	if agentID == "" {
-		return "", nil, errors.New("tool agent did not return an agent id")
-	}
-	defer ep.closeAgent(agentID)
-	sendBody, err := json.Marshal(map[string]any{
-		"agentId": agentID,
-		"message": map[string]string{"text": prompt},
-		"options": map[string]any{
-			"local":       map[string]any{"force": true},
-			"enableSteps": true,
-		},
-	})
-	if err != nil {
-		return "", nil, err
-	}
-	frames, err := ep.postStream(ctx, "/sdk.v1.SdkAgentService/Send", sendBody, nil)
-	if err != nil {
-		return "", frames, err
-	}
-	text, _, _, status, ferr := finishFromFrames(frames)
-	if ferr != nil {
-		return text, frames, ferr
-	}
-	if status != "FINISHED" {
-		return text, frames, fmt.Errorf("tool run status %s", status)
-	}
-	return strings.TrimSpace(text), frames, nil
-}
-
 func largeCorpus() (string, int) {
 	const target = 420_000
 	var b strings.Builder
@@ -398,21 +310,6 @@ func shelfToken(i int) string {
 		buf[n] = alphabet[x%36]
 	}
 	return string(buf[:])
-}
-
-func findNamed(root, name string) string {
-	found := ""
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if strings.EqualFold(d.Name(), name) {
-			found = path
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	return found
 }
 
 func promptTokens(u *cursorcloud.Usage) int {

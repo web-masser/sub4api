@@ -55,11 +55,24 @@ func IncludedParams(model string) []cursorcloud.ModelParam {
 
 // Run sends one prompt through the local SDK bridge and waits for the final text.
 func Run(ctx context.Context, apiKey string, req cursorcloud.CreateAgentRequest, pulse func() error) (cursorcloud.Run, *cursorcloud.Usage, error) {
+	return RunObserved(ctx, apiKey, req, pulse, nil)
+}
+
+// Delta is one new piece of assistant text or thinking. The bridge sometimes
+// sends a growing snapshot; Text and Thinking are only the unseen suffix.
+type Delta struct {
+	Thinking string
+	Text     string
+}
+
+// RunObserved is Run plus a callback invoked as each text or thinking piece arrives.
+// A nil callback waits for the final text, same as Run.
+func RunObserved(ctx context.Context, apiKey string, req cursorcloud.CreateAgentRequest, pulse func() error, onDelta func(Delta) error) (cursorcloud.Run, *cursorcloud.Usage, error) {
 	ep, err := ensureBridge(ctx)
 	if err != nil {
 		return cursorcloud.Run{}, nil, err
 	}
-	return runAt(ctx, ep, apiKey, req, pulse)
+	return runAt(ctx, ep, apiKey, req, pulse, onDelta)
 }
 
 type bridgeEndpoint struct {
@@ -68,7 +81,7 @@ type bridgeEndpoint struct {
 	http  *http.Client
 }
 
-func runAt(ctx context.Context, ep bridgeEndpoint, apiKey string, req cursorcloud.CreateAgentRequest, pulse func() error) (cursorcloud.Run, *cursorcloud.Usage, error) {
+func runOnce(ctx context.Context, ep bridgeEndpoint, apiKey string, req cursorcloud.CreateAgentRequest, pulse func() error, onDelta func(Delta) error, tools *toolRun) (cursorcloud.Run, *cursorcloud.Usage, error) {
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
 		return cursorcloud.Run{}, nil, errors.New("missing Cursor API key")
@@ -79,20 +92,24 @@ func runAt(ctx context.Context, ep bridgeEndpoint, apiKey string, req cursorclou
 	if len(req.Prompt.Images) > 0 {
 		return cursorcloud.Run{}, nil, errors.New("included channel accepts text only")
 	}
-	prompt := strings.TrimSpace(req.Prompt.Text)
-	if prompt == "" {
+	prompt := req.Prompt.Text
+	if strings.TrimSpace(prompt) == "" {
 		return cursorcloud.Run{}, nil, errors.New("empty prompt")
 	}
 	model := *req.Model
 	if UsesIncluded(model.ID) || len(model.Params) == 0 {
 		model.Params = IncludedParams(model.ID)
 	}
-	cwd, err := WorkspaceForKey(apiKey)
+	// Never use a deployment directory or an earlier user's SDK workspace as
+	// project context. The actual project is owned by the OpenAI client.
+	cwd, err := os.MkdirTemp("", "cursor-included-turn-")
 	if err != nil {
 		return cursorcloud.Run{}, nil, err
 	}
+	defer os.RemoveAll(cwd)
 	local := map[string]any{
 		"cwd":             []string{cwd},
+		"settingSources":  []string{},
 		"autoReview":      false,
 		"loadParentRules": false,
 		"sandboxOptions":  map[string]any{"enabled": false},
@@ -102,30 +119,16 @@ func runAt(ctx context.Context, ep bridgeEndpoint, apiKey string, req cursorclou
 		"model":  model,
 		"local":  local,
 	}
-	// Leaving the tool list unset keeps the SDK default toolset. Client
-	// functions ride on the mcp group, which is already in that set. An
-	// allowlist replaces the defaults, and names:["mcp"] deletes edit,
-	// read, and shell. A client tool turns off only the built-in with the
-	// same job, so that call is returned instead of running in the gateway
-	// workspace. edit covers the built-in Write and StrReplace tools.
-	// task is removed with them because its children keep their own file and shell tools.
-	var denied []string
-	switch {
-	case req.DisableLocalTools:
-		options["tools"] = map[string]any{"names": []string{}}
-	case len(req.Tools) > 0:
+	// The SDK exposes local.customTools through its "mcp" capability. An
+	// empty allowlist disables those callbacks as well as the built-in tools.
+	// Never enable the bridge's own file/shell tools for a remote editor.
+	names := []string{}
+	hasTools := len(req.Tools) > 0 && !req.DisableLocalTools && req.ToolChoice != "none"
+	if hasTools {
+		names = append(names, "mcp")
 		local["customTools"] = customToolDefs(req.Tools)
-		denied = overlappingBuiltins(req.Tools)
-		if len(denied) > 0 {
-			options["disallowedTools"] = denied
-		}
 	}
-	if containsTool(denied, "edit") {
-		prompt = "SYSTEM:\nFile changes belong to the API client's file tool. Call that tool and stop. Do not use a built-in editor, canvas, or shell command to write the file.\n\n" + prompt
-	}
-	if containsTool(denied, "shell") {
-		prompt = "SYSTEM:\nCommands belong to the API client's shell tool. Call that tool and stop. Do not use a built-in shell.\n\n" + prompt
-	}
+	options["tools"] = map[string]any{"names": names}
 	body, err := json.Marshal(map[string]any{"options": options})
 	if err != nil {
 		return cursorcloud.Run{}, nil, err
@@ -138,42 +141,53 @@ func runAt(ctx context.Context, ep bridgeEndpoint, apiKey string, req cursorclou
 	if agentID == "" {
 		return cursorcloud.Run{}, nil, errors.New("included bridge did not return an agent id")
 	}
-	if len(req.Tools) > 0 {
-		beginToolSession(agentID)
-		defer endToolSession(agentID)
+	if tools != nil {
+		activeAgents.Store(agentID, tools)
+		defer activeAgents.Delete(agentID)
 	}
 	defer ep.closeAgent(agentID)
 
 	sendBody, err := json.Marshal(map[string]any{
 		"agentId": agentID,
 		"message": map[string]string{"text": prompt},
-		"options": map[string]any{"local": map[string]any{"force": true}},
+		"options": map[string]any{
+			// Default is false. Without this the bridge emits only the
+			// finished message, so Cursor paints the answer in one shot and
+			// never receives thinking deltas.
+			"enableDeltas": true,
+			"local":        map[string]any{"force": true},
+		},
 	})
 	if err != nil {
 		return cursorcloud.Run{}, nil, err
 	}
-	frames, err := ep.postStream(ctx, "/sdk.v1.SdkAgentService/Send", sendBody, pulse)
+	var textAcc, thinkAcc string
+	var sawLive bool
+	frames, err := ep.postStream(ctx, "/sdk.v1.SdkAgentService/Send", sendBody, pulse, func(frame []byte) error {
+		logLiveFrame(frame)
+		if tools != nil && gjson.GetBytes(frame, "interactionUpdate.type").String() == "model-call-completed" {
+			if u := modelCallUsage(gjson.GetBytes(frame, "interactionUpdate.update.usage")); u != nil {
+				tools.addStepUsage(u)
+			}
+		}
+		textDelta, thinkDelta := applyFrame(frame, &textAcc, &thinkAcc, &sawLive)
+		if onDelta == nil || (textDelta == "" && thinkDelta == "") {
+			return nil
+		}
+		return onDelta(Delta{Thinking: thinkDelta, Text: textDelta})
+	})
 	if err != nil {
 		return cursorcloud.Run{ID: agentID, AgentID: agentID}, nil, err
 	}
-	text, usage, runID, status, err := finishFromFrames(frames)
-	if len(req.Tools) > 0 {
-		recordStreamToolCalls(agentID, frames, req.Tools)
-	}
+	text, thinking, usage, runID, status, err := finishFromFrames(frames)
 	if runID == "" {
 		runID = agentID
 	}
-	calls := toolCallsFor(agentID)
-	if len(calls) > 0 {
-		// The client executes these calls. A later model error must not hide them.
-		status = "FINISHED"
-		err = nil
-	}
-	run := cursorcloud.Run{ID: runID, AgentID: agentID, Status: status, Result: &text, ToolCalls: calls}
+	run := cursorcloud.Run{ID: runID, AgentID: agentID, Status: status, Result: &text, Reasoning: thinking}
 	if err != nil {
 		return run, usage, err
 	}
-	if strings.TrimSpace(text) == "" && len(calls) == 0 {
+	if strings.TrimSpace(text) == "" {
 		return run, usage, errors.New("included run finished without text")
 	}
 	if usage == nil {
@@ -218,7 +232,7 @@ func (ep bridgeEndpoint) postJSON(ctx context.Context, path string, body []byte)
 	return raw, nil
 }
 
-func (ep bridgeEndpoint) postStream(ctx context.Context, path string, payload []byte, pulse func() error) ([][]byte, error) {
+func (ep bridgeEndpoint) postStream(ctx context.Context, path string, payload []byte, pulse func() error, onFrame func([]byte) error) ([][]byte, error) {
 	var framed bytes.Buffer
 	framed.WriteByte(0)
 	var n [4]byte
@@ -259,7 +273,7 @@ func (ep bridgeEndpoint) postStream(ctx context.Context, path string, payload []
 			}
 		}()
 	}
-	return readConnectFrames(resp.Body)
+	return readConnectFrames(resp.Body, onFrame)
 }
 
 func bridgeError(status int, raw []byte) error {
@@ -273,7 +287,7 @@ func bridgeError(status int, raw []byte) error {
 	return fmt.Errorf("included bridge HTTP %d: %s", status, msg)
 }
 
-func readConnectFrames(r io.Reader) ([][]byte, error) {
+func readConnectFrames(r io.Reader, onFrame func([]byte) error) ([][]byte, error) {
 	hdr := make([]byte, 5)
 	var frames [][]byte
 	for {
@@ -298,17 +312,24 @@ func readConnectFrames(r io.Reader) ([][]byte, error) {
 			}
 			return frames, nil
 		}
+		if onFrame != nil {
+			if err := onFrame(buf); err != nil {
+				return frames, err
+			}
+		}
 		frames = append(frames, buf)
 	}
 }
 
-func finishFromFrames(frames [][]byte) (string, *cursorcloud.Usage, string, string, error) {
-	var text, runID, status, failure string
+func finishFromFrames(frames [][]byte) (string, string, *cursorcloud.Usage, string, string, error) {
+	var textAcc, thinkAcc, runID, status, failure string
 	var usage *cursorcloud.Usage
+	var sawLive bool
 	for _, frame := range frames {
 		if errMsg := gjson.GetBytes(frame, "error.message").String(); errMsg != "" {
-			return text, usage, runID, status, errors.New(errMsg)
+			return textAcc, thinkAcc, usage, runID, status, errors.New(errMsg)
 		}
+		applyFrame(frame, &textAcc, &thinkAcc, &sawLive)
 		if id := firstNonEmpty(
 			gjson.GetBytes(frame, "result.runId").String(),
 			gjson.GetBytes(frame, "result.result.runId").String(),
@@ -323,16 +344,6 @@ func finishFromFrames(frames [][]byte) (string, *cursorcloud.Usage, string, stri
 			gjson.GetBytes(frame, "sdkMessage.message.status").String(),
 		); s != "" {
 			status = s
-		}
-		if t := gjson.GetBytes(frame, "result.result.result").String(); t != "" {
-			text = t
-		} else if t := gjson.GetBytes(frame, "result.result").String(); t != "" && gjson.GetBytes(frame, "result.result").Type == gjson.String {
-			text = t
-		}
-		if t := assistantText(frame); t != "" {
-			text = t
-		} else if t := gjson.GetBytes(frame, "sdkMessage.message.message.content.0.text").String(); t != "" {
-			text = t
 		}
 		if gjson.GetBytes(frame, "sdkMessage.type").String() == "status" {
 			if msg := gjson.GetBytes(frame, "sdkMessage.message.message").String(); msg != "" {
@@ -353,9 +364,216 @@ func finishFromFrames(frames [][]byte) (string, *cursorcloud.Usage, string, stri
 		if failure == "" {
 			failure = "included run ended with status " + status
 		}
-		return text, usage, runID, "ERROR", errors.New(failure)
+		return textAcc, thinkAcc, usage, runID, "ERROR", errors.New(failure)
 	}
-	return text, usage, runID, "FINISHED", nil
+	return textAcc, thinkAcc, usage, runID, "FINISHED", nil
+}
+
+// applyFrame folds one bridge frame into the running text and thinking.
+// Returned strings are the new suffixes, ready to write to a streaming client.
+// sawLive is set once a token arrives on interactionUpdate. After that, the
+// sdkMessage copy of the same token is ignored. enableDeltas emits both, and
+// appending both prints every character twice.
+func applyFrame(frame []byte, textAcc, thinkAcc *string, sawLive *bool) (textDelta, thinkDelta string) {
+	if text, thinking := interactionDeltas(frame); text != "" || thinking != "" {
+		if sawLive != nil {
+			*sawLive = true
+		}
+		if thinking != "" {
+			thinkDelta += takeNew(thinkAcc, thinking)
+		}
+		if text != "" {
+			textDelta += takeNew(textAcc, text)
+		}
+	}
+	live := sawLive != nil && *sawLive
+	typ := gjson.GetBytes(frame, "sdkMessage.type").String()
+	msg := gjson.GetBytes(frame, "sdkMessage.message")
+	if !live {
+		switch typ {
+		case "thinking", "thinking-delta", "thinking_delta":
+			thinkDelta += takeNew(thinkAcc, firstPresent(
+				msg.Get("text").String(),
+				msg.Get("thinking").String(),
+				msg.Get("delta").String(),
+				msg.Get("message.text").String(),
+				msg.Get("message.thinking").String(),
+			))
+		case "text-delta", "text_delta":
+			textDelta += takeNew(textAcc, firstPresent(msg.Get("text").String(), msg.Get("delta").String()))
+		}
+		if extra := contentThinking(msg); extra != "" {
+			thinkDelta += takeNew(thinkAcc, extra)
+		}
+		if text := assistantText(frame); text != "" {
+			textDelta += takeNew(textAcc, text)
+		} else if text := nestedAssistantText(msg); text != "" {
+			textDelta += takeNew(textAcc, text)
+		}
+	}
+	if text := resultText(frame); text != "" {
+		textDelta += adoptResult(textAcc, text)
+	}
+	return textDelta, thinkDelta
+}
+
+// interactionDeltas reads the live token stream. The bridge sends thinking and
+// assistant text as interactionUpdate frames ("thinking-delta" / "text-delta")
+// while the run is still going. With enableDeltas the same tokens are also
+// copied into sdkMessage, so those copies are skipped after the first live token.
+func interactionDeltas(frame []byte) (text, thinking string) {
+	node := gjson.GetBytes(frame, "interactionUpdate")
+	if !node.Exists() {
+		node = gjson.GetBytes(frame, "interaction_update")
+	}
+	if !node.Exists() {
+		return "", ""
+	}
+	typ := strings.ToLower(firstNonEmpty(
+		structField(node, "type"),
+		structField(node.Get("update"), "type"),
+	))
+	update := node.Get("update")
+	if !update.Exists() {
+		update = node
+	}
+	payload := firstPresent(structField(update, "text"), structField(update, "delta"), structField(node, "text"))
+	switch typ {
+	case "text-delta", "text_delta":
+		return payload, ""
+	case "thinking-delta", "thinking_delta":
+		return "", payload
+	default:
+		return "", ""
+	}
+}
+
+// structField reads a connect JSON field. A protobuf Struct is sometimes a
+// flat object and sometimes fields.<key>.stringValue.
+// A token whose text is only a space is still a token. Treating it as missing
+// glues the next word onto the previous one ("1" + " " + "2" became "12").
+func structField(node gjson.Result, key string) string {
+	if !node.Exists() {
+		return ""
+	}
+	if v := node.Get(key); v.Exists() {
+		return v.String()
+	}
+	if v := node.Get("fields." + key + ".stringValue"); v.Exists() {
+		return v.String()
+	}
+	return ""
+}
+
+func nestedAssistantText(msg gjson.Result) string {
+	content := msg.Get("message.content")
+	if !content.IsArray() {
+		content = msg.Get("content")
+	}
+	return joinTextParts(content)
+}
+
+func joinTextParts(content gjson.Result) string {
+	if !content.IsArray() {
+		return ""
+	}
+	var b strings.Builder
+	for _, part := range content.Array() {
+		switch part.Get("type").String() {
+		case "text", "":
+			b.WriteString(part.Get("text").String())
+		}
+	}
+	return b.String()
+}
+
+func contentThinking(msg gjson.Result) string {
+	content := msg.Get("message.content")
+	if !content.IsArray() {
+		content = msg.Get("content")
+	}
+	if !content.IsArray() {
+		return ""
+	}
+	var b strings.Builder
+	for _, part := range content.Array() {
+		switch part.Get("type").String() {
+		case "thinking", "reasoning", "reasoning_text", "redacted_thinking":
+			b.WriteString(firstPresent(part.Get("thinking").String(), part.Get("text").String(), part.Get("reasoning").String(), part.Get("summary").String()))
+		}
+	}
+	return b.String()
+}
+
+func resultText(frame []byte) string {
+	if t := gjson.GetBytes(frame, "result.result.result").String(); t != "" {
+		return t
+	}
+	if t := gjson.GetBytes(frame, "result.result.text").String(); t != "" {
+		return t
+	}
+	if node := gjson.GetBytes(frame, "result.result"); node.Type == gjson.String {
+		return node.String()
+	}
+	if node := gjson.GetBytes(frame, "result.text"); node.Type == gjson.String {
+		return node.String()
+	}
+	return ""
+}
+
+// adoptResult keeps the final bridge text without appending it again when the
+// streamed deltas already contain the answer. A divergent copy is ignored so
+// the client does not see the answer twice.
+func adoptResult(acc *string, result string) string {
+	if result == "" || acc == nil {
+		return ""
+	}
+	prev := *acc
+	if prev == result || strings.HasPrefix(prev, result) {
+		return ""
+	}
+	if prev == "" || strings.HasPrefix(result, prev) {
+		*acc = result
+		return result[len(prev):]
+	}
+	return ""
+}
+
+func takeNew(acc *string, next string) string {
+	if next == "" {
+		return ""
+	}
+	prev := ""
+	if acc != nil {
+		prev = *acc
+	}
+	merged := mergeStream(prev, next)
+	if acc != nil {
+		*acc = merged
+	}
+	if strings.HasPrefix(merged, prev) {
+		return merged[len(prev):]
+	}
+	return ""
+}
+
+func mergeStream(acc, next string) string {
+	if next == "" {
+		return acc
+	}
+	if acc == "" {
+		return next
+	}
+	if next == acc {
+		return acc
+	}
+	// A longer value that already begins with what we have is a snapshot.
+	// A short token is a delta even when it happens to be a prefix of the
+	// text so far (the token "2" after "20 + 22").
+	if len(next) > len(acc) && strings.HasPrefix(next, acc) {
+		return next
+	}
+	return acc + next
 }
 
 func assistantText(frame []byte) string {
@@ -378,6 +596,17 @@ func assistantText(frame []byte) string {
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// firstPresent keeps a whitespace-only token. firstNonEmpty is for ids and
+// statuses, where a blank string is not a value.
+func firstPresent(values ...string) string {
+	for _, value := range values {
+		if value != "" {
 			return value
 		}
 	}
@@ -413,6 +642,15 @@ func usageFromNode(node gjson.Result) (*cursorcloud.Usage, bool) {
 	cacheWrite := jsonInt(node.Get("cacheWriteTokens"))
 	total := jsonInt(node.Get("totalTokens"))
 	return disjointUsage(in, out, cacheRead, cacheWrite, total)
+}
+
+func modelCallUsage(node gjson.Result) *cursorcloud.Usage {
+	if !node.Get("inputTokens").Exists() || !node.Get("outputTokens").Exists() {
+		return nil
+	}
+	in, out := jsonInt(node.Get("inputTokens")), jsonInt(node.Get("outputTokens"))
+	u, _ := disjointUsage(in, out, jsonInt(node.Get("cacheReadTokens")), jsonInt(node.Get("cacheWriteTokens")), in+out)
+	return u
 }
 
 func jsonInt(v gjson.Result) int {
@@ -483,20 +721,6 @@ var (
 	workDir    string
 )
 
-func includedWorkspace() (string, error) {
-	bridgeMu.Lock()
-	defer bridgeMu.Unlock()
-	if workDir != "" {
-		return workDir, nil
-	}
-	dir, err := os.MkdirTemp("", "cursor-included-")
-	if err != nil {
-		return "", err
-	}
-	workDir = dir
-	return dir, nil
-}
-
 func ensureBridge(ctx context.Context) (bridgeEndpoint, error) {
 	bridgeMu.Lock()
 	defer bridgeMu.Unlock()
@@ -517,6 +741,7 @@ func ensureBridge(ctx context.Context) (bridgeEndpoint, error) {
 		workDir = dir
 	}
 	cmd := exec.Command(bin, "--port", "0", "--workspace", workDir)
+	cmd.Dir = workDir
 	cmd.Env = os.Environ()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -634,4 +859,18 @@ func bridgeBinary() (string, error) {
 		}
 	}
 	return "", errors.New("included bridge binary was not found next to the server; set CURSOR_SDK_BRIDGE")
+}
+
+func logLiveFrame(frame []byte) {
+	if os.Getenv("CURSOR_INCLUDED_FRAMES") != "1" {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(os.TempDir(), "cursor-included-frames.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	rawType := gjson.GetBytes(frame, "interactionUpdate.type").String()
+	sdkType := gjson.GetBytes(frame, "sdkMessage.type").String()
+	_, _ = fmt.Fprintf(f, "type=%q sdkType=%q bytes=%d\n", rawType, sdkType, len(frame))
 }

@@ -85,3 +85,78 @@ func liveAPIKey(t *testing.T) string {
 	}
 	return key
 }
+
+func TestIncludedLiveStreamDeltas(t *testing.T) {
+	key := liveAPIKey(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	body := []byte(`{"model":"grok-4.7","messages":[{"role":"user","content":"Think briefly about 20+22. Then write the numbers from 1 to 12 separated by single spaces, and end with the exact token STREAM-MARK-47."}]}`)
+	inference, err := cursorcloud.ParseInference(body, false, "grok-4.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type piece struct {
+		at   time.Time
+		kind string
+		n    int
+	}
+	var pieces []piece
+	start := time.Now()
+	run, usage, err := RunObserved(ctx, key, inference.Agent, nil, func(d Delta) error {
+		if d.Thinking != "" {
+			pieces = append(pieces, piece{time.Now(), "thinking", len(d.Thinking)})
+		}
+		if d.Text != "" {
+			pieces = append(pieces, piece{time.Now(), "text", len(d.Text)})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := ""
+	if run.Result != nil {
+		text = *run.Result
+	}
+	var thinkN, textN, thinkChars, textChars int
+	var first, last time.Time
+	for _, p := range pieces {
+		if first.IsZero() {
+			first = p.at
+		}
+		last = p.at
+		switch p.kind {
+		case "thinking":
+			thinkN++
+			thinkChars += p.n
+		default:
+			textN++
+			textChars += p.n
+		}
+	}
+	span := last.Sub(first)
+	t.Logf("pieces=%d thinking_events=%d thinking_chars=%d text_events=%d text_chars=%d span=%s first_delta=%s reasoning_len=%d text=%q usage_out=%d",
+		len(pieces), thinkN, thinkChars, textN, textChars, span, first.Sub(start), len(run.Reasoning), text, usageOut(usage))
+	if !strings.Contains(text, "STREAM-MARK-47") {
+		t.Fatalf("final text missing marker: %q", text)
+	}
+	if strings.Count(text, "STREAM-MARK-47") != 1 {
+		t.Fatalf("marker repeated: %q", text)
+	}
+	if textN < 2 && thinkN < 2 {
+		t.Fatalf("stream collapsed to a single piece: %+v", pieces)
+	}
+	if thinkChars == 0 || run.Reasoning == "" {
+		t.Fatal("thinking was not streamed")
+	}
+	if textChars < len(strings.TrimSpace(text)) {
+		t.Fatalf("streamed text %d shorter than final %d", textChars, len(text))
+	}
+}
+
+func usageOut(u *cursorcloud.Usage) int {
+	if u == nil {
+		return -1
+	}
+	return u.OutputTokens
+}

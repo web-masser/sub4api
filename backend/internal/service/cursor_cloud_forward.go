@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MACOS-DO/sub4api/internal/pkg/apicompat"
@@ -49,6 +50,8 @@ func (s *OpenAIGatewayService) forwardCursor(requestCtx context.Context, c *gin.
 		return nil, err
 	}
 	output.customTools = input.Agent.CustomNames
+	input.Agent.CallerKeyID = getAPIKeyIDFromContext(c)
+	input.Agent.CallerAccountID = account.ID
 	output.functionTools = input.Agent.FunctionNames
 	output.namespaceTools = cursorNamespaceTools(input.Agent.NamespaceTools)
 	output.nativeTools = input.Agent.ToolKinds
@@ -126,11 +129,38 @@ func (s *OpenAIGatewayService) forwardCursor(requestCtx context.Context, c *gin.
 	}
 	var u *cursorcloud.Usage
 	var usageErr error
+	var streamedText string
+	var firstDelta time.Time
 	if included {
 		if err == nil {
-			r, u, err = cursorincluded.Run(ctx, account.GetCredential("api_key"), input.Agent, pulse)
+			var onDelta func(cursorincluded.Delta) error
+			if input.Stream {
+				onDelta = func(d cursorincluded.Delta) error {
+					if d.Thinking == "" && d.Text == "" {
+						return nil
+					}
+					if firstDelta.IsZero() {
+						firstDelta = time.Now()
+					}
+					if d.Thinking != "" {
+						s := d.Thinking
+						if werr := output.chunk(apicompat.ChatDelta{ReasoningContent: &s, Reasoning: &s}, nil, nil); werr != nil {
+							return werr
+						}
+					}
+					if d.Text != "" {
+						streamedText += d.Text
+						s := d.Text
+						if werr := output.chunk(apicompat.ChatDelta{Content: &s}, nil, nil); werr != nil {
+							return werr
+						}
+					}
+					return nil
+				}
+			}
+			r, u, err = cursorincluded.RunObserved(ctx, account.GetCredential("api_key"), input.Agent, pulse, onDelta)
 		}
-		if u == nil {
+		if u == nil && len(r.ToolCalls) == 0 {
 			usageErr = errors.New("included run token usage is unavailable")
 		}
 	} else {
@@ -141,7 +171,7 @@ func (s *OpenAIGatewayService) forwardCursor(requestCtx context.Context, c *gin.
 	}
 	var result *OpenAIForwardResult // nil means no authoritative usage for the handler to record
 	var usage *apicompat.ChatUsage
-	if usageErr == nil {
+	if usageErr == nil && u != nil {
 		inputTokens := u.TotalTokens - u.OutputTokens
 		endpoint := cursorcloud.AgentsPath
 		if included {
@@ -177,6 +207,8 @@ func (s *OpenAIGatewayService) forwardCursor(requestCtx context.Context, c *gin.
 		disconnected := output.writeFailed || errors.Is(requestCtx.Err(), context.Canceled)
 		if disconnected {
 			MarkResponseCommitted(c) // no more output to a disconnected caller
+		} else if errors.Is(err, cursorincluded.ErrInvalidToolOutput) {
+			output.fail(http.StatusBadRequest, "invalid_request_error", err.Error())
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			output.fail(http.StatusGatewayTimeout, "upstream_error", "Timed out waiting for the Cursor run")
 		} else {
@@ -193,7 +225,16 @@ func (s *OpenAIGatewayService) forwardCursor(requestCtx context.Context, c *gin.
 		return result, errors.Join(err, usageErr)
 	}
 	ms := int(time.Since(start).Milliseconds())
-	result.FirstTokenMs = &ms
+	if !firstDelta.IsZero() {
+		if d := int(firstDelta.Sub(start).Milliseconds()); d >= 0 {
+			ms = d
+		}
+	}
+	// A live tool pause may precede the first metered step. Deliver the call
+	// without inventing usage. The resumed run accounts for the balance.
+	if result != nil {
+		result.FirstTokenMs = &ms
+	}
 	if !input.Stream {
 		reply := cursorCompletion(output.id, output.created, public, r, usage)
 		var payload any = reply
@@ -202,7 +243,9 @@ func (s *OpenAIGatewayService) forwardCursor(requestCtx context.Context, c *gin.
 		}
 		c.Status(http.StatusOK)
 		err = (render.JSON{Data: payload}).Render(c.Writer)
-		result.ClientDisconnect = err != nil
+		if result != nil {
+			result.ClientDisconnect = err != nil
+		}
 		if err != nil {
 			MarkResponseCommitted(c) // do not try a second envelope on a failed client writer
 		}
@@ -219,11 +262,17 @@ func (s *OpenAIGatewayService) forwardCursor(requestCtx context.Context, c *gin.
 			reason := "tool_calls"
 			err = output.chunk(apicompat.ChatDelta{}, &reason, nil)
 		}
-	} else if err = output.chunk(apicompat.ChatDelta{Content: r.Result}, nil, nil); err == nil {
+	} else if extra := includedUnsentText(streamedText, r.Result); extra != "" {
+		err = output.chunk(apicompat.ChatDelta{Content: &extra}, nil, nil)
+		if err == nil {
+			reason := "stop"
+			err = output.chunk(apicompat.ChatDelta{}, &reason, nil)
+		}
+	} else {
 		reason := "stop"
 		err = output.chunk(apicompat.ChatDelta{}, &reason, nil)
 	}
-	if err == nil && (responses || input.IncludeUsage) {
+	if err == nil && usage != nil && (responses || input.IncludeUsage) {
 		err = output.chunk(apicompat.ChatDelta{}, nil, usage)
 	}
 	if err == nil {
@@ -233,15 +282,40 @@ func (s *OpenAIGatewayService) forwardCursor(requestCtx context.Context, c *gin.
 			err = output.write("data: [DONE]\n\n")
 		}
 	}
-	result.ClientDisconnect = output.writeFailed
+	if result != nil {
+		result.ClientDisconnect = output.writeFailed
+	}
 	if output.writeFailed {
 		MarkResponseCommitted(c)
 	}
 	return result, err
 }
 
+// includedUnsentText is the final answer still missing from deltas already written.
+// A snapshot that repeats the streamed text contributes nothing.
+func includedUnsentText(sent string, result *string) string {
+	if result == nil {
+		return ""
+	}
+	full := *result
+	if full == "" || full == sent {
+		return ""
+	}
+	if strings.HasPrefix(full, sent) {
+		return full[len(sent):]
+	}
+	if sent == "" {
+		return full
+	}
+	return ""
+}
+
 func cursorCompletion(id string, created int64, model string, r cursorcloud.Run, usage *apicompat.ChatUsage) *apicompat.ChatCompletionsResponse {
 	message := apicompat.ChatMessage{Role: "assistant"}
+	if r.Reasoning != "" {
+		message.ReasoningContent = r.Reasoning
+		message.Reasoning = r.Reasoning
+	}
 	reason := "stop"
 	if len(r.ToolCalls) > 0 {
 		reason = "tool_calls"
@@ -296,6 +370,7 @@ func settleCursorRun(ctx context.Context, client *cursorcloud.Client, r cursorcl
 // Responses bridge supplies output-item, content-part and terminal events with
 // consistent IDs and sequence numbers.
 type cursorOutput struct {
+	mu             sync.Mutex
 	c              *gin.Context
 	id, model      string
 	created        int64
@@ -332,6 +407,8 @@ func cursorNamespaceTools(in map[string]cursorcloud.ToolNamespace) map[string]ap
 }
 
 func (o *cursorOutput) write(frame string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	n, err := io.WriteString(o.c.Writer, frame)
 	if err == nil && n != len(frame) {
 		err = io.ErrShortWrite

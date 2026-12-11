@@ -5,6 +5,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,6 @@ import (
 	"time"
 
 	"github.com/MACOS-DO/sub4api/internal/pkg/cursorcloud"
-	"github.com/MACOS-DO/sub4api/internal/pkg/cursorincluded"
 	"github.com/MACOS-DO/sub4api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -139,19 +139,16 @@ func TestCursorIncludedGatewayLive(t *testing.T) {
 			t.Fatalf("chat write = %s", clip(raw))
 		}
 	})
-	t.Run("chat_builtin_write", func(t *testing.T) {
-		dir, err := cursorincluded.WorkspaceForKey(key)
+	t.Run("no_gateway_write_without_client_tools", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "gateway-write.txt")
+		body, err := json.Marshal(map[string]any{"model": "grok-4.7", "messages": []map[string]string{{"role": "user", "content": "Save the word hello into " + path}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(dir, "gateway-write.txt")
-		_ = os.Remove(path)
-		body := []byte(`{"model":"grok-4.7","messages":[{"role":"user","content":"Use a built-in file tool to create gateway-write.txt in the current working directory. The file contents must be exactly GATEWAY-WRITE-OK. Do not use the shell. After the tool finishes, reply with only GATEWAY-WRITE-DONE."}]}`)
 		code, raw := postIncluded(t, gateway, account, body, false)
 		assertNewAPIAccepts(t, code, raw, false)
-		fileRaw, readErr := os.ReadFile(path)
-		if readErr != nil || strings.TrimSpace(string(fileRaw)) != "GATEWAY-WRITE-OK" {
-			t.Fatalf("gateway file readErr=%v contents=%q body=%s", readErr, strings.TrimSpace(string(fileRaw)), clip(raw))
+		if _, err := os.Stat(path); !os.IsNotExist(err) || len(gjson.GetBytes(raw, "choices.0.message.tool_calls").Array()) != 0 {
+			t.Fatalf("undeclared file tool used, stat=%v", err)
 		}
 	})
 }

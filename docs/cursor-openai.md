@@ -53,8 +53,13 @@ OpenAI 格式只改变输入和输出，不会把云端 Agent 变成只读聊天
 256k、medium、Fast 关；`grok-4.6` 和 `grok-4.5` 为 effort medium、Fast 关。调用方传来的
 `cursor.model_params` 不会改这三个模型的档位。Windows 包里的 `cursor-sdk-bridge.exe`
 必须和 `sub4api.exe` 放在同一目录；也可以用环境变量 `CURSOR_SDK_BRIDGE` 指向该文件。
-工具名不区分大小写，并忽略下划线和连字符。`WriteFile`、`EditFile`、`EditNotebook` 与 `write_file` 一样会关掉内置 `edit`、`delete`、`applyAgentDiff`、`generateImage`、`task` 和 `writeCanvas`。`RunTerminalCmd`、`AwaitShell` 与 `run_terminal_cmd` 一样会关掉内置 `shell`、`execute`、`await` 和 `task`。
-这条通道接受文本、OpenAI function tools、custom tools，以及本机文件和 shell 工具。Chat 的嵌套 `function` 工具和 Responses 的扁平 `function` 工具都接受；custom 工具（包括字符串简写）也接受。`local_shell`、`shell`、`apply_patch` 也接受。请求里带了 `tools` 时，仍然不传工具名单，SDK 默认工具集保留，同时把这些函数挂到 `local.customTools`。客户端自己带了写文件工具（`apply_patch`、`write`、`write_file`、`write_to_file`、`search_replace`、`replace_in_file`、`edit`、`str_replace`、`delete`）时，会关掉内置的 `edit`、`delete`、`applyAgentDiff`、`generateImage` 和 `task`。内置 `edit` 同时包含 Write 和 StrReplace，SDK 没有单独的 `write` 工具名。`task` 的子代理仍带文件和 shell，不关掉就会在网关目录写文件。关掉后文件不会写进网关临时目录，调用方收到这次调用。客户端自己带了读文件或搜索工具（`read`、`read_file`、`grep`、`grep_search`、`search_files`、`glob`、`ls`、`list_dir`）时，会关掉对应的内置 `read`、`grep`、`glob`、`ls`。客户端自己带了 `shell`、`local_shell`、`bash`、`exec`、`execute_command` 或 `run_terminal_cmd` 时，会关掉内置的 `shell`、`execute`、`await` 和 `task`。`shell` 同时去掉 shell 标准输入。模型调用客户端函数时，Chat 返回 `tool_calls`。Responses 里，普通函数返回 `function_call`，custom 工具返回 `custom_tool_call`，`local_shell` 返回 `local_shell_call`（`action.type` 为 `exec`，`action.command` 为参数数组），`shell` 返回 `shell_call`（`action.commands` 为命令字符串数组），`apply_patch` 返回 `apply_patch_call`（`operation` 为 `create_file`、`update_file` 或 `delete_file`）。调用方执行这些调用；下一轮把 `tool`、`function_call_output`、`custom_tool_call_output`、`local_shell_call_output`、`shell_call_output` 或 `apply_patch_call_output` 传回来。没有被关掉的本机 read、grep、glob、ls、edit、shell 仍在该账号的工作目录里执行。只传 `tools: ["mcp"]` 会删掉这些默认工具，所以不这么做。请求没带 `tools` 时同样不传工具名单。`tool_choice: "none"` 传空名单，只出文本。Chat Completions 和 Responses 仍然是网关对外的两种 OpenAI 格式。
+Included Run 不读取网关机器或用户的规则、技能、插件、MCP 配置和工作区内容；每个新任务使用隔离的临时目录和空 setting sources。网关不会在固定提示词中加入“必须调用某工具”“只回答当前问题”之类的任务指令。模型只看到 OpenAI 客户端随请求提供的消息、工具 schema 和描述。
+
+Chat 嵌套 `function`、Responses 扁平 `function`、custom 工具、`local_shell`、`shell` 和 `apply_patch` 都作为本次请求的客户端工具注册。SDK 仅启用处理这些声明工具所需的 MCP 调用能力；不会向 Grok 开放 SDK 自带的文件、搜索、终端或子代理工具，也不会在网关目录里代替调用方读取或写入文件。工具名、参数和执行结果由调用方的工具实现决定，工具调用的控制权留在客户端。
+
+工具回合继续使用同一个仍在运行的 Included Agent：网关把工具调用及随机 `call_id` 以 OpenAI `tool_calls` 或 Responses 对应格式返回；客户端实际执行后，在下一请求中提交对应的 `tool_call_id` / `call_id` 和结果，网关再把该结果送回等待中的 SDK 工具调用，不会把它伪装成一条新的用户指令，也不会启动第二轮 Agent。调用必须来自同一网关 API Key、Cursor 账号、模型及工具定义，且在两分钟内返回；未知、过期、重复或跨账号的结果会拒绝。`tool_choice: "none"` 禁用工具。Chat Completions 和 Responses 仍是网关对外的两种 OpenAI 格式。
+
+等待中的工具调用保存在进程内。部署多个网关实例时，前置负载均衡和账号路由需把工具结果请求送回原实例和账号；重启不会恢复未完成的工具调用。
 
 ## 2. 下游认证与地址
 
@@ -206,17 +211,18 @@ Chat 客户端从 `choices[0].message.content` 取最终文本；Responses 客�
 {"object":"response","model":"cursor-default","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"你好"}]}]}
 ```
 
-上游 Cursor 的 `prompt.text` 是把 system、developer、user、assistant
-消息按顺序压平后的文本；这保证 Cursor 的 Agent 能看到完整的对话上下文，
-但不会假装把 Cursor 的 Agent 工具调用转换成客户端工具调用。
-多轮对话请在每次请求中带上需要保留的历史消息。每次调用都是新的 Run，不会
-通过上一次响应中的 OpenAI `id` 找回 Cursor 工作区。
+Cloud Agents 的 `prompt.text` 是把 system、developer、user、assistant
+消息按顺序压平后的文本。Included 通道会在一个 SDK Agent Run 中接收多轮
+user/tool 回合；工具结果只会续接其同一个、经当前客户端和工具定义校验的等待中调用。
+多轮普通对话仍须在每次请求中携带要保留的消息历史。Responses `id` 不是
+SDK Agent 会话句柄，不能用它恢复一个已结束的请求。
 
 ## 5. OpenAI SSE 输出
 
-`stream: true` 时，网关输出现有 OpenAI SSE 格式，但**不是逐 token 输出**。
-客户端可以先收到开始事件和心跳，最终文本要等 Cursor Run 完成并取得该 Run
-的有效用量后才发送。Chat 请求示例：
+`stream: true` 时，网关把 Cursor SDK 的文本和 thinking 增量转换为 OpenAI SSE，
+并在写出每个增量后立即 flush；这比等待完整答复再发送更适合编辑器客户端。
+如果 Cursor 当前 Run 生成客户端工具调用，网关立即返回该工具调用，客户端执行
+后续传工具结果，再恢复原来等待的 SDK Run。Chat 请求示例：
 
 ```json
 {"model":"cursor-default","messages":[{"role":"user","content":"你好"}],"stream":true,"stream_options":{"include_usage":true}}
@@ -230,19 +236,19 @@ Chat 客户端从 `choices[0].message.content` 取最终文本；Responses 客�
 
 用 `curl` 调试时可加 `-N` 禁用客户端输出缓冲，直接观察每个 SSE 事件。
 
-Chat Completions 会输出：
+无工具时，Chat Completions 会输出：
 
 1. 初始 assistant role chunk；
 2. 可选的网关 keepalive 注释；
-3. Cursor Run 完成后的最终 assistant 文本；
+3. 每个到达的正文增量；
 4. finish reason；
 5. `stream_options.include_usage=true` 时的 usage chunk；
 6. `data: [DONE]`。
 
-Responses SSE 使用项目已有的 `response.output_text.delta`、
-`response.completed` 等事件。Cursor 的 `assistant` 工作笔记、`thinking`、
-`tool_call`、`interaction_update` 和私有工具参数不会原样泄漏到 OpenAI
-客户端；网关只发送权威的最终答复，避免先发送的工作笔记无法撤回。
+Chat thinking 以 `reasoning_content` 及 `reasoning` 字段增量返回；Responses
+使用项目已有的 `response.reasoning_summary_text.delta`、`response.output_text.delta`、
+`response.completed` 等事件。Cursor 私有 SDK 帧、工具回调认证数据不会原样
+发送给客户端。OpenAI 客户端只收到声明工具的标准调用、正常执行结果和回复。
 
 官方 SSE 的 `id` 会被当成不透明字符串保存。断线恢复使用
 `Last-Event-ID`；如果事件保留期已过而 Cursor 返回 `410`，网关会轮询同一个
@@ -250,8 +256,10 @@ Run 的状态。恢复、轮询、读取 usage 都不会再次创建 Run。
 
 ## 6. 用量、失败和取消
 
-每个下游推理请求最多调用一次 `POST /v1/agents`。创建响应丢失时不会自动重试
-这个 POST，因为重试可能创建第二个计费 Run。网关对创建和等待共设 10 分钟上限，
+Cloud Agent 每个下游推理请求最多调用一次 `POST /v1/agents`。创建响应丢失时不会自动重试
+这个 POST，因为重试可能创建第二个计费 Run。Included 通道用本机 SDK 启动一个
+Run；客户端返回工具结果时继续同一个仍运行的 Run，而不是启动新的 Agent。
+每个 Included Run 最长等待十分钟，工具结果必须在两分钟内返回。网关对创建和等待共设 10 分钟上限，
 客户端更短的超时仍然生效。客户端或前置代理重发 POST 属于**新的网关请求**，
 不在这一保证之内。网关在响应头尚未提交的 Cursor 错误中发送 `X-Should-Retry: false`
 作为提示；响应彻底丢失时客户端收不到该提示，所以仍应显式关闭自动重试。已取得

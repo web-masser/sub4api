@@ -27,62 +27,6 @@ func TestUsesIncludedOnlyForFirstPartyGrok(t *testing.T) {
 	}
 }
 
-func TestOverlappingBuiltinsUsesDocumentedNames(t *testing.T) {
-	deny := func(names ...string) string {
-		tools := make([]cursorcloud.ClientTool, len(names))
-		for i, name := range names {
-			tools[i] = cursorcloud.ClientTool{Name: name}
-		}
-		return strings.Join(overlappingBuiltins(tools), ",")
-	}
-	if got := deny("search_replace"); got != "edit,delete,applyAgentDiff,generateImage,task,writeCanvas" {
-		t.Fatalf("search_replace = %s", got)
-	}
-	if got := deny("Write"); got != "edit,delete,applyAgentDiff,generateImage,task,writeCanvas" {
-		t.Fatalf("Write = %s", got)
-	}
-	if got := deny("WriteFile"); got != "edit,delete,applyAgentDiff,generateImage,task,writeCanvas" {
-		t.Fatalf("WriteFile = %s", got)
-	}
-	if got := deny("EditNotebook"); got != "edit,delete,applyAgentDiff,generateImage,task,writeCanvas" {
-		t.Fatalf("EditNotebook = %s", got)
-	}
-	if got := deny("read_file"); got != "read" {
-		t.Fatalf("read_file = %s", got)
-	}
-	if got := deny("grep_search", "list_dir"); got != "grep,ls" {
-		t.Fatalf("search tools = %s", got)
-	}
-	if got := deny("run_terminal_cmd"); got != "shell,execute,await,task" {
-		t.Fatalf("run_terminal_cmd = %s", got)
-	}
-	if got := deny("RunTerminalCmd"); got != "shell,execute,await,task" {
-		t.Fatalf("RunTerminalCmd = %s", got)
-	}
-	if got := deny("AwaitShell"); got != "shell,execute,await,task" {
-		t.Fatalf("AwaitShell = %s", got)
-	}
-	if got := deny("SemanticSearch"); got != "semSearch" {
-		t.Fatalf("SemanticSearch = %s", got)
-	}
-	if got := deny("write_to_file", "execute_command"); got != "edit,delete,applyAgentDiff,generateImage,task,writeCanvas,shell,execute,await" {
-		t.Fatalf("client file and shell = %s", got)
-	}
-	if got := deny("TodoWrite", "Task", "ReadLints"); got != "updateTodos,readLints,task" {
-		t.Fatalf("documented extras = %s", got)
-	}
-	if got := deny("echo_token"); got != "" {
-		t.Fatalf("plain function = %s", got)
-	}
-	got := strings.Join(overlappingBuiltins([]cursorcloud.ClientTool{{
-		Name: "patcher",
-		Kind: "apply_patch",
-	}}), ",")
-	if got != "edit,delete,applyAgentDiff,generateImage,task,writeCanvas" {
-		t.Fatalf("apply_patch kind = %s", got)
-	}
-}
-
 func TestDisjointUsageTreatsSDKInputAsIncludingCache(t *testing.T) {
 	usage, ok := disjointUsage(5447, 31, 2688, 0, 5478)
 	if !ok {
@@ -105,8 +49,8 @@ func TestRunAtReturnsFinalTextAndUsage(t *testing.T) {
 			if !strings.Contains(string(body), "\"context\"") || !strings.Contains(string(body), "256k") {
 				t.Errorf("create body missing included params: %s", body)
 			}
-			if strings.Contains(string(body), "\"tools\"") {
-				t.Errorf("default run restricted the SDK toolset and dropped write: %s", body)
+			if !strings.Contains(string(body), "\"names\":[]") && !strings.Contains(string(body), "\"names\": []") {
+				t.Errorf("default run left built-in tools enabled: %s", body)
 			}
 			if strings.Contains(string(body), "500k") {
 				t.Errorf("caller params escaped the included pin: %s", body)
@@ -114,6 +58,9 @@ func TestRunAtReturnsFinalTextAndUsage(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"agentId":"agent-1","model":{"id":"grok-4.7"}}`))
 		case "/sdk.v1.SdkAgentService/Send":
+			if !strings.Contains(string(body), "\"enableDeltas\":true") && !strings.Contains(string(body), "\"enableDeltas\": true") {
+				t.Errorf("send did not request token deltas: %s", body)
+			}
 			w.Header().Set("Content-Type", "application/connect+json")
 			writeFrame(w, 0, []byte(`{"sdkMessage":{"type":"assistant","message":{"message":{"content":[{"type":"text","text":"ok"}]}}}}`))
 			writeFrame(w, 0, []byte(`{"result":{"runId":"run-1","status":"RUN_LIFECYCLE_STATUS_FINISHED","result":{"runId":"run-1","status":"RUN_LIFECYCLE_STATUS_FINISHED","result":"ok","usage":{"inputTokens":"10","outputTokens":"2","cacheReadTokens":"4","cacheWriteTokens":"0","totalTokens":"12"}}}}`))
@@ -133,7 +80,7 @@ func TestRunAtReturnsFinalTextAndUsage(t *testing.T) {
 			{ID: "context", Value: "500k"},
 			{ID: "fast", Value: "true"},
 		}},
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,14 +99,11 @@ func TestRunAtKeepsClientToolsAndCanDisableBuiltins(t *testing.T) {
 			raw := string(body)
 			switch {
 			case strings.Contains(raw, "write_file"):
-				if !strings.Contains(raw, "customTools") || strings.Contains(raw, "\"names\"") {
-					t.Errorf("client tools replaced the default toolset and dropped write: %s", raw)
+				if !strings.Contains(raw, "customTools") {
+					t.Errorf("client tools were not registered: %s", raw)
 				}
-				if !strings.Contains(raw, "\"disallowedTools\"") || !strings.Contains(raw, "\"edit\"") || !strings.Contains(raw, "\"delete\"") {
-					t.Errorf("file tool left the built-in editor enabled: %s", raw)
-				}
-				if strings.Contains(raw, "\"shell\"") || strings.Contains(raw, "\"execute\"") {
-					t.Errorf("file tool also removed shell: %s", raw)
+				if !strings.Contains(raw, `"tools":{"names":["mcp"]}`) {
+					t.Errorf("client tools require only the MCP capability: %s", raw)
 				}
 			default:
 				if !strings.Contains(raw, "\"names\":[]") {
@@ -191,12 +135,12 @@ func TestRunAtKeepsClientToolsAndCanDisableBuiltins(t *testing.T) {
 		Description: "Write a file",
 		Parameters:  []byte(`{"type":"object","properties":{"path":{"type":"string"}}}`),
 	}}
-	if _, _, err := runAt(context.Background(), ep, "secret", client, nil); err != nil {
+	if _, _, err := runAt(context.Background(), ep, "secret", client, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	disabled := base
 	disabled.DisableLocalTools = true
-	if _, _, err := runAt(context.Background(), ep, "secret", disabled, nil); err != nil {
+	if _, _, err := runAt(context.Background(), ep, "secret", disabled, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -208,25 +152,170 @@ func writeFrame(w http.ResponseWriter, flags byte, payload []byte) {
 	_, _ = w.Write(payload)
 }
 
-func TestRecordStreamToolCallsKeepsClientToolsOnly(t *testing.T) {
-	beginToolSession("agent-stream")
-	defer endToolSession("agent-stream")
+func TestApplyFrameStreamsThinkingThenTextWithoutRepeatingTheResult(t *testing.T) {
 	frames := [][]byte{
-		[]byte(`{"sdkMessage":{"type":"tool_call","message":{"name":"write_file","call_id":"call_stream","status":"running","args":{"path":"note.txt","contents":"stream-ok"}}}}`),
-		[]byte(`{"sdkMessage":{"type":"tool_call","message":{"name":"write_file","call_id":"call_stream","status":"completed","args":{"contents":"stream-ok-final","path":"note.txt"}}}}`),
-		[]byte(`{"sdkMessage":{"type":"tool_call","message":{"name":"write","call_id":"call_local","status":"completed","args":{"path":"note.txt","contents":"local"}}}}`),
-		[]byte(`{"sdkMessage":{"type":"assistant","message":{"message":{"content":[{"type":"tool_use","id":"call_patch","name":"apply_patch","input":{"input":"PATCH"}}]}}}}`),
+		[]byte(`{"sdkMessage":{"type":"thinking","message":{"text":"need "}}}`),
+		[]byte(`{"sdkMessage":{"type":"thinking","message":{"text":"space"}}}`),
+		[]byte(`{"sdkMessage":{"type":"thinking","message":{"text":"","thinking_duration_ms":12}}}`),
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"message":{"content":[{"type":"text","text":"Hel"}]}}}}`),
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"message":{"content":[{"type":"text","text":"lo"}]}}}}`),
+		[]byte(`{"result":{"status":"FINISHED","result":{"result":"Hello"}}}`),
 	}
-	tools := []cursorcloud.ClientTool{{Name: "write_file"}, {Name: "apply_patch"}}
-	recordStreamToolCalls("agent-stream", frames, tools)
-	calls := toolCallsFor("agent-stream")
-	if len(calls) != 2 {
-		t.Fatalf("calls = %+v", calls)
+	var textAcc, thinkAcc string
+	var texts, thinks []string
+	for _, frame := range frames {
+		textDelta, thinkDelta := applyFrame(frame, &textAcc, &thinkAcc, nil)
+		if textDelta != "" {
+			texts = append(texts, textDelta)
+		}
+		if thinkDelta != "" {
+			thinks = append(thinks, thinkDelta)
+		}
 	}
-	if calls[0].Name != "write_file" || calls[0].ID != "call_stream" || !strings.Contains(calls[0].Arguments, "stream-ok-final") {
-		t.Fatalf("write_file = %+v", calls[0])
+	if got := strings.Join(thinks, ""); got != "need space" {
+		t.Fatalf("thinking deltas = %q", thinks)
 	}
-	if calls[1].Name != "apply_patch" || !strings.Contains(calls[1].Arguments, "PATCH") {
-		t.Fatalf("apply_patch = %+v", calls[1])
+	if got := strings.Join(texts, ""); got != "Hello" {
+		t.Fatalf("text deltas = %q", texts)
+	}
+	stream := [][]byte{
+		[]byte(`{"interactionUpdate":{"type":"thinking-delta","update":{"type":"thinking-delta","text":"need "}}}`),
+		[]byte(`{"interactionUpdate":{"type":"thinking-delta","update":{"type":"thinking-delta","text":"space"}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"type":"text-delta","text":"Hel"}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"type":"text-delta","text":"lo"}}}`),
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}}`),
+		[]byte(`{"result":{"status":"FINISHED","result":{"result":"Hello"}}}`),
+	}
+	var liveText, liveThink string
+	var liveTexts, liveThinks []string
+	for _, frame := range stream {
+		textDelta, thinkDelta := applyFrame(frame, &liveText, &liveThink, nil)
+		if textDelta != "" {
+			liveTexts = append(liveTexts, textDelta)
+		}
+		if thinkDelta != "" {
+			liveThinks = append(liveThinks, thinkDelta)
+		}
+	}
+	if got := strings.Join(liveThinks, ""); got != "need space" {
+		t.Fatalf("interaction thinking = %q", liveThinks)
+	}
+	if got := strings.Join(liveTexts, ""); got != "Hello" {
+		t.Fatalf("interaction text = %q", liveTexts)
+	}
+	text, thinking, _, _, status, err := finishFromFrames(frames)
+	if err != nil || status != "FINISHED" || text != "Hello" || thinking != "need space" {
+		t.Fatalf("finish text=%q thinking=%q status=%s err=%v", text, thinking, status, err)
+	}
+}
+
+func TestApplyFrameGrowingSnapshotDoesNotRepeat(t *testing.T) {
+	frames := [][]byte{
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"content":[{"type":"text","text":"A"}]}}}`),
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"content":[{"type":"text","text":"AB"}]}}}`),
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"content":[{"type":"text","text":"ABC"}]}}}`),
+		[]byte(`{"result":{"result":"ABC"}}`),
+	}
+	var textAcc, thinkAcc string
+	var got string
+	for _, frame := range frames {
+		delta, _ := applyFrame(frame, &textAcc, &thinkAcc, nil)
+		got += delta
+	}
+	if got != "ABC" || textAcc != "ABC" {
+		t.Fatalf("got %q acc %q", got, textAcc)
+	}
+}
+
+func TestApplyFrameReadsProtobufStructDeltas(t *testing.T) {
+	frames := [][]byte{
+		[]byte(`{"interactionUpdate":{"type":"thinking-delta","update":{"fields":{"type":{"stringValue":"thinking-delta"},"text":{"stringValue":"need "}}}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"fields":{"type":{"stringValue":"text-delta"},"text":{"stringValue":"Hi"}}}}}`),
+	}
+	var textAcc, thinkAcc, texts, thinks string
+	for _, frame := range frames {
+		text, thinking := applyFrame(frame, &textAcc, &thinkAcc, nil)
+		texts += text
+		thinks += thinking
+	}
+	if thinks != "need " || texts != "Hi" {
+		t.Fatalf("struct interaction thinking=%q text=%q", thinks, texts)
+	}
+}
+
+func TestMergeStreamKeepsDeltaThatMatchesTheOpening(t *testing.T) {
+	acc := "20 + 22 is 42.\n\n1 "
+	got := mergeStream(acc, "2")
+	if got != acc+"2" {
+		t.Fatalf("dropped token: %q", got)
+	}
+	got = mergeStream(got, " 3")
+	if !strings.HasSuffix(got, "1 2 3") && !strings.Contains(got, "1 2 3") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestApplyFrameSkipsSdkCopyAfterLiveDelta(t *testing.T) {
+	frames := [][]byte{
+		[]byte(`{"interactionUpdate":{"type":"thinking-delta","update":{"type":"thinking-delta","text":"need "}}}`),
+		[]byte(`{"sdkMessage":{"type":"thinking","message":{"text":"need "}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"type":"text-delta","text":"20"}}}`),
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"content":[{"type":"text","text":"20"}]}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"type":"text-delta","text":"+"}}}`),
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"content":[{"type":"text","text":"+"}]}}}`),
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"content":[{"type":"text","text":"22"}]}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"type":"text-delta","text":"22"}}}`),
+		[]byte(`{"result":{"result":{"result":"20+22","status":"FINISHED"}}}`),
+	}
+	var textAcc, thinkAcc string
+	var sawLive bool
+	var text, think string
+	for _, frame := range frames {
+		dText, dThink := applyFrame(frame, &textAcc, &thinkAcc, &sawLive)
+		text += dText
+		think += dThink
+	}
+	if !sawLive || think != "need " || text != "20+22" {
+		t.Fatalf("saw=%v think=%q text=%q", sawLive, think, text)
+	}
+}
+
+func TestApplyFrameKeepsSpaceOnlyDeltas(t *testing.T) {
+	frames := [][]byte{
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"type":"text-delta","text":"1"}}}`),
+		[]byte(`{"sdkMessage":{"type":"assistant","message":{"content":[{"type":"text","text":"1"}]}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"type":"text-delta","text":" "}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"type":"text-delta","text":"2"}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"fields":{"type":{"stringValue":"text-delta"},"text":{"stringValue":" "}}}}}`),
+		[]byte(`{"interactionUpdate":{"type":"text-delta","update":{"type":"text-delta","text":"3"}}}`),
+		[]byte(`{"interactionUpdate":{"type":"thinking-delta","update":{"type":"thinking-delta","text":"a"}}}`),
+		[]byte(`{"interactionUpdate":{"type":"thinking-delta","update":{"type":"thinking-delta","text":" "}}}`),
+		[]byte(`{"interactionUpdate":{"type":"thinking-delta","update":{"type":"thinking-delta","text":"b"}}}`),
+	}
+	var textAcc, thinkAcc string
+	var sawLive bool
+	var text, think string
+	for _, frame := range frames {
+		dText, dThink := applyFrame(frame, &textAcc, &thinkAcc, &sawLive)
+		text += dText
+		think += dThink
+	}
+	if text != "1 2 3" || think != "a b" {
+		t.Fatalf("text=%q think=%q", text, think)
+	}
+
+	sdk := [][]byte{
+		[]byte(`{"sdkMessage":{"type":"text-delta","message":{"text":"1"}}}`),
+		[]byte(`{"sdkMessage":{"type":"text-delta","message":{"text":" "}}}`),
+		[]byte(`{"sdkMessage":{"type":"text-delta","message":{"delta":"2"}}}`),
+	}
+	var sdkAcc, sdkThink string
+	var sdkText string
+	for _, frame := range sdk {
+		dText, _ := applyFrame(frame, &sdkAcc, &sdkThink, nil)
+		sdkText += dText
+	}
+	if sdkText != "1 2" {
+		t.Fatalf("sdk text=%q", sdkText)
 	}
 }

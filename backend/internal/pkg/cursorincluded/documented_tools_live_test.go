@@ -92,12 +92,13 @@ func assertClientOwnsFile(t *testing.T, ctx context.Context, key, toolName, file
 }
 
 func clientOwnsFile(ctx context.Context, key, toolName, fileName, marker string, tool map[string]any, prompt string) error {
-	dir, err := WorkspaceForKey(key)
+	dir, err := os.MkdirTemp("", "cursor-client-target-")
 	if err != nil {
 		return err
 	}
 	path := filepath.Join(dir, fileName)
-	_ = os.Remove(path)
+	defer os.RemoveAll(dir)
+	prompt = strings.ReplaceAll(prompt, fileName, path)
 	callCtx, stop := context.WithTimeout(ctx, 6*time.Minute)
 	defer stop()
 	body, err := chatToolBody(prompt, tool)

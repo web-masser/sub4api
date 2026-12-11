@@ -60,6 +60,56 @@ func TestIncludedToolsAcceptResponsesAndCustomShapes(t *testing.T) {
 	}
 }
 
+func TestIncludedToolsDoNotInjectAdditionalPromptRules(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body []byte
+		resp bool
+	}{
+		{
+			name: "chat",
+			body: []byte(`{"model":"grok-4.7","messages":[{"role":"user","content":"Edit README.md."}],"tools":[{"type":"function","function":{"name":"write_file","parameters":{"type":"object","properties":{"path":{"type":"string"},"contents":{"type":"string"}}}}}]}`),
+		},
+		{
+			name: "responses",
+			body: []byte(`{"model":"grok-4.7","instructions":"Only follow these caller-provided instructions.","input":"Edit README.md.","tools":[{"type":"function","name":"write_file","parameters":{"type":"object","properties":{"path":{"type":"string"},"contents":{"type":"string"}}}}]}`),
+			resp: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseInference(tc.body, tc.resp, "grok-4.7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, extra := range []string{"You must call", "Do not use a built-in", "Answer from the conversation only", "offline bridge fixture", "bridge-proof", "BRIDGE_E2E_COMPLETE"} {
+				if strings.Contains(got.Agent.Prompt.Text, extra) {
+					t.Fatalf("prompt contains a gateway-authored rule %q: %s", extra, got.Agent.Prompt.Text)
+				}
+			}
+			if tc.resp && !strings.Contains(got.Agent.Prompt.Text, "Only follow these caller-provided instructions.") {
+				t.Fatalf("caller instructions were removed: %s", got.Agent.Prompt.Text)
+			}
+		})
+	}
+}
+
+func TestIncludedFunctionSelectionAndToolOutputs(t *testing.T) {
+	body := []byte(`{"model":"grok-4.7","tool_choice":{"type":"function","function":{"name":"write_file"}},"messages":[{"role":"user","content":"Save the README"},{"role":"assistant","tool_calls":[{"id":"call_read","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"README.md\"}"}},{"id":"call_write","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"README.md\",\"contents\":\"updated\"}"}}]},{"role":"tool","tool_call_id":"call_read","content":"old contents"},{"role":"tool","tool_call_id":"call_write","content":"saved"}],"tools":[{"type":"function","function":{"name":"read_file","parameters":{"type":"object"}}},{"type":"function","function":{"name":"write_file","parameters":{"type":"object"}}}]}`)
+	got, err := ParseInference(body, false, "grok-4.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Agent.Tools) != 1 || got.Agent.Tools[0].Name != "write_file" {
+		t.Fatalf("named tool_choice exposed the wrong functions: %+v", got.Agent.Tools)
+	}
+	if got.Agent.ToolOutputs["call_read"] != "old contents" || got.Agent.ToolOutputs["call_write"] != "saved" {
+		t.Fatalf("last pending output batch = %+v", got.Agent.ToolOutputs)
+	}
+	if !strings.Contains(got.Agent.Prompt.Text, "old contents") || !strings.Contains(got.Agent.Prompt.Text, "saved") {
+		t.Fatalf("public OpenAI history no longer retains the caller's tool results: %s", got.Agent.Prompt.Text)
+	}
+}
+
 func TestIncludedToolsAcceptShellAndPatchTypes(t *testing.T) {
 	body := []byte(`{"model":"grok-4.7","input":[{"role":"user","content":"write the file"},{"type":"local_shell_call","call_id":"call_s","status":"completed","action":{"type":"exec","command":["echo","SHELL-HIST"]}},{"type":"local_shell_call_output","call_id":"call_s","output":"SHELL-HIST"},{"type":"apply_patch_call","call_id":"call_p","name":"apply_patch","input":"PATCH-HIST"},{"type":"apply_patch_call_output","call_id":"call_p","output":"applied"}],"tools":[{"type":"local_shell"},{"type":"shell"},{"type":"apply_patch"},{"type":"x_search"},{"type":"function","name":"write_file","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}]}`)
 	got, err := ParseInference(body, true, "grok-4.7")
@@ -165,13 +215,16 @@ func TestOpenAIExtraMissingAndEmptyFieldsAreCompatible(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt := got.Agent.Prompt.Text
-	for _, want := range []string{"analyze the project", "list the files", "call_list", "{\"path\":\".\"}", "call_search", "OBJECT-OUT", "continue", "[image 1]", "[image 2]"} {
+	for _, want := range []string{"analyze the project", "call_list", "{\"path\":\".\"}", "call_search", "OBJECT-OUT", "continue", "[image 1]", "[image 2]"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %s: %s", want, prompt)
 		}
 	}
 	if len(got.Agent.Prompt.Images) != 2 {
 		t.Fatalf("images = %+v", got.Agent.Prompt.Images)
+	}
+	if strings.Contains(prompt, "list the files") || strings.Contains(prompt, "search next") {
+		t.Fatal("assistant's past reasoning was promoted into the new SDK prompt")
 	}
 	if len(got.Agent.Tools) != 2 {
 		t.Fatalf("tools = %+v", got.Agent.Tools)
@@ -188,7 +241,7 @@ func TestOpenAIExtraMissingAndEmptyFieldsAreCompatible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got.Agent.Prompt.Text, "looked around") || !strings.Contains(got.Agent.Prompt.Text, "hi") || !strings.Contains(got.Agent.Prompt.Text, "call_9") {
+	if strings.Contains(got.Agent.Prompt.Text, "looked around") || !strings.Contains(got.Agent.Prompt.Text, "hi") || !strings.Contains(got.Agent.Prompt.Text, "call_9") {
 		t.Fatalf("responses prompt = %s", got.Agent.Prompt.Text)
 	}
 	if strings.Contains(got.Agent.Prompt.Text, "secret") {

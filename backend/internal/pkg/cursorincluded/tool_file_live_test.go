@@ -16,7 +16,6 @@ import (
 
 func TestIncludedLiveToolFiles(t *testing.T) {
 	key := liveAPIKey(t)
-	_ = os.Setenv("CURSOR_INCLUDED_DEBUG", "1")
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
 
@@ -25,17 +24,17 @@ func TestIncludedLiveToolFiles(t *testing.T) {
 		defer cancel()
 		prompt := "Create two files by calling write_file once per file. These calls do not depend on each other, so make both calls before you stop. First: path a.txt and contents AAA-FILE. Second: path b.txt and contents BBB-FILE."
 		body, err := json.Marshal(map[string]any{
-			"model": "grok-4.7",
+			"model":    "grok-4.7",
 			"messages": []map[string]string{{"role": "user", "content": prompt}},
 			"tools": []map[string]any{{
 				"type": "function",
 				"function": map[string]any{
-					"name": "write_file",
+					"name":        "write_file",
 					"description": "Write a UTF-8 text file. The API client executes this function after you call it.",
 					"parameters": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"path": map[string]string{"type": "string"},
+							"path":     map[string]string{"type": "string"},
 							"contents": map[string]string{"type": "string"},
 						},
 						"required": []string{"path", "contents"},
@@ -118,43 +117,16 @@ func TestIncludedLiveToolFiles(t *testing.T) {
 		}
 	})
 
-	t.Run("builtin_shell_file", func(t *testing.T) {
+	t.Run("no_gateway_shell_without_declaration", func(t *testing.T) {
 		callCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 		defer cancel()
-		dir, err := WorkspaceForKey(key)
+		path := filepath.Join(t.TempDir(), "shell-out.txt")
+		_, _, err := askGrok(callCtx, key, []map[string]string{{"role": "user", "content": "Use the shell to save hello into " + path}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = os.Remove(filepath.Join(dir, "shell-out.txt"))
-		first := "Use the shell to write a file named shell-out.txt in the current working directory. The file contents must be exactly shell-file-ok and nothing else. After the command finishes, reply with only SHELL-WROTE."
-		text, usage, err := askGrok(callCtx, key, []map[string]string{{"role": "user", "content": first}})
-		path := findNamed(dir, "shell-out.txt")
-		contents := ""
-		if path != "" {
-			raw, readErr := os.ReadFile(path)
-			contents = strings.TrimSpace(string(raw))
-			if readErr != nil {
-				contents = "read error: " + readErr.Error()
-			}
-		}
-		scenarioLog("builtin_shell err=%v file=%q contents=%q text=%q %s", err, path, contents, preview(text), usageLine(usage))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if contents != "shell-file-ok" {
-			t.Fatalf("shell-out.txt = %q path %q reply %q", contents, path, text)
-		}
-		text, usage, err = askGrok(callCtx, key, []map[string]string{
-			{"role": "user", "content": first},
-			{"role": "assistant", "content": text},
-			{"role": "user", "content": "Read shell-out.txt and reply with only its exact contents."},
-		})
-		scenarioLog("builtin_shell_read err=%v text=%q %s", err, preview(text), usageLine(usage))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(text, "shell-file-ok") {
-			t.Fatalf("readback = %q", text)
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("unexpected gateway shell write: %v", err)
 		}
 	})
 }

@@ -206,31 +206,6 @@ func ParseInference(body []byte, responses bool, mappedModel string) (*Inference
 	if strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
 		return nil, errors.New("at least one input message is required")
 	}
-	if allowTools && len(tools) > 0 {
-		var hint strings.Builder
-		hint.WriteString("SYSTEM:\nThe functions listed for this request are executed by the API client, not by you. When a task needs them, call every function that does not depend on another call's result, then stop. Do not invent function results; the client sends them in a later message.\n")
-		if toolsHaveCustom(tools) {
-			hint.WriteString("For a custom tool, the arguments must be {\"input\":\"<exact tool input>\"}. Other functions keep their declared parameter names. ")
-		}
-		for _, tool := range tools {
-			switch tool.Kind {
-			case "local_shell":
-				hint.WriteString("For local_shell, arguments must be {\"command\":[\"program\",\"arg\"]} or {\"command\":\"<exact command>\"}. ")
-			case "shell":
-				hint.WriteString("For shell, arguments must be {\"commands\":[\"<shell command>\"]}. ")
-			case "apply_patch":
-				hint.WriteString("For apply_patch, arguments must be {\"operation_type\":\"create_file\"|\"update_file\"|\"delete_file\",\"path\":\"<relative path>\",\"diff\":\"<V4A diff>\"}. path is required. The client writes that file. ")
-			}
-		}
-		switch {
-		case strings.HasPrefix(toolChoice, "call:"):
-			fmt.Fprintf(&hint, "You must call the function %s.\n", strings.TrimPrefix(toolChoice, "call:"))
-		case toolChoice == "required":
-			hint.WriteString("You must call one of the provided functions.\n")
-		}
-		hint.WriteString("\n")
-		p.Text = hint.String() + p.Text
-	}
 	result := &Inference{Stream: w.Stream, IncludeUsage: w.StreamOptions != nil && w.StreamOptions.IncludeUsage, Agent: CreateAgentRequest{Prompt: p}}
 	if mappedModel == "" {
 		mappedModel = w.Model
@@ -240,6 +215,28 @@ func ParseInference(body []byte, responses bool, mappedModel string) (*Inference
 	}
 	if allowTools {
 		result.Agent.Tools = tools
+		// A pending SDK callback can only be resumed by a tool-output turn.
+		// A later user message must remain a new user turn, not a tool result.
+		for i := len(messages) - 1; i >= 0; i-- {
+			m := messages[i]
+			var id, value string
+			switch {
+			case m.Role == "tool" || m.Role == "function":
+				id, value = firstID(m.ToolCallID, m.CallID), rawJSONText(m.Content)
+			case m.Type == "function_call_output" || m.Type == "custom_tool_call_output" || m.Type == "local_shell_call_output" || m.Type == "shell_call_output" || m.Type == "apply_patch_call_output":
+				id, value = firstID(m.CallID, m.ToolCallID), rawJSONText(m.Output)
+			}
+			if id == "" {
+				break
+			}
+			if result.Agent.ToolOutputs == nil {
+				result.Agent.ToolOutputs = make(map[string]string)
+			}
+			if _, dup := result.Agent.ToolOutputs[id]; dup {
+				return nil, errors.New("duplicate tool output for the same call_id")
+			}
+			result.Agent.ToolOutputs[id] = value
+		}
 		result.Agent.ToolChoice = toolChoice
 		result.Agent.DisableLocalTools = toolChoice == "none"
 		for _, tool := range tools {
@@ -288,6 +285,13 @@ func ParseInference(body []byte, responses bool, mappedModel string) (*Inference
 func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools bool, leading bool) error {
 	switch m.Type {
 	case "", "message":
+	case "reasoning":
+		// An SDK Send accepts a user message, not a reasoning-history item.
+		// Do not turn a previous model's notes into new prompt instructions.
+		if allowTools {
+			return errSkipEmpty
+		}
+		return fmt.Errorf("input[%d]: only message items are supported", i)
 	case "function_call":
 		if !allowTools {
 			return fmt.Errorf("input[%d]: only message items are supported", i)
@@ -405,7 +409,13 @@ func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools b
 			body.Reset()
 		}
 	}
-	if extra := optionalMessageText(m.ReasoningContent, m.Reasoning, m.Refusal, m.Summary); strings.TrimSpace(extra) != "" {
+	var extra string
+	if allowTools {
+		extra = optionalText(m.Refusal)
+	} else {
+		extra = optionalMessageText(m.ReasoningContent, m.Reasoning, m.Refusal, m.Summary)
+	}
+	if strings.TrimSpace(extra) != "" {
 		if body.Len() > 0 && !strings.HasSuffix(body.String(), "\n") {
 			body.WriteByte('\n')
 		}
@@ -545,7 +555,12 @@ func parseClientTools(rawTools []json.RawMessage, rawChoice json.RawMessage) ([]
 		}
 		return nil, mode, nil
 	}
-	if name := strings.TrimPrefix(mode, "call:"); strings.HasPrefix(mode, "call:") && !seen[name] {
+	if name, named := strings.CutPrefix(mode, "call:"); named {
+		for _, tool := range tools {
+			if tool.Name == name {
+				return []ClientTool{tool}, mode, nil
+			}
+		}
 		return nil, "", errors.New("tool_choice names a function that was not provided")
 	}
 	if mode == "none" {
@@ -674,9 +689,8 @@ func appendDeclaredTools(tools *[]ClientTool, seen map[string]bool, rawTools []j
 			if strings.TrimSpace(desc) == "" {
 				desc = "Create, update, or delete one file on the API client."
 			}
-			desc += " Set operation_type to create_file, update_file, or delete_file. path is a relative path and is required. For create_file, diff is a V4A diff of the full file with each content line prefixed by +. For update_file, diff is a V4A hunk starting with @@. delete_file omits diff."
 			if len(params) == 0 || bytes.Equal(params, []byte("null")) || !json.Valid(params) || params[0] != '{' {
-				params = []byte(`{"type":"object","properties":{"operation_type":{"type":"string","enum":["create_file","update_file","delete_file"]},"path":{"type":"string"},"diff":{"type":"string"},"input":{"type":"string"}},"required":["path"]}`)
+				params = []byte(`{"type":"object","properties":{"operation_type":{"type":"string","enum":["create_file","update_file","delete_file"]},"path":{"type":"string"},"diff":{"type":"string","description":"V4A diff; prefix new lines with + for create_file, use @@ hunks for update_file."}},"required":["operation_type","path"]}`)
 			}
 			exposed, namespace, bare := name, "", ""
 			if parent != "" {
@@ -722,12 +736,6 @@ func customClientTool(name, description string, params json.RawMessage, parent s
 	if len(params) == 0 || bytes.Equal(params, []byte("null")) || !json.Valid(params) || params[0] != '{' {
 		params = []byte(`{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`)
 	}
-	if !strings.Contains(strings.ToLower(description), "input") {
-		if description != "" {
-			description += " "
-		}
-		description += "Put the entire tool input in the input string."
-	}
 	exposed, namespace, bare := name, "", ""
 	if parent != "" {
 		namespace = parent
@@ -758,15 +766,6 @@ func hostedClientTool(typ string) bool {
 	default:
 		return false
 	}
-}
-
-func toolsHaveCustom(tools []ClientTool) bool {
-	for _, tool := range tools {
-		if tool.Custom {
-			return true
-		}
-	}
-	return false
 }
 
 func flattenToolName(namespace, name string) string {
@@ -847,7 +846,19 @@ func appendContent(out *strings.Builder, p *Prompt, m message) error {
 	}
 	wrote := false
 	meaningful := false
+	ignoredNotes := false
 	for _, part := range parts {
+		if m.Role == "assistant" {
+			var header struct {
+				Type string `json:"type"`
+			}
+			_ = json.Unmarshal(part, &header)
+			switch header.Type {
+			case "thinking", "reasoning", "reasoning_text", "redacted_thinking":
+				ignoredNotes = true
+				continue
+			}
+		}
 		piece, imageURL, skip, err := interpretContentPart(part)
 		if err != nil {
 			return err
@@ -880,6 +891,9 @@ func appendContent(out *strings.Builder, p *Prompt, m message) error {
 		}
 	}
 	if !meaningful {
+		if ignoredNotes {
+			return errEmptyContent
+		}
 		if recovered := strings.TrimSpace(optionalText(bytes.TrimSpace(m.Content))); recovered != "" {
 			out.Reset()
 			out.WriteString(recovered)

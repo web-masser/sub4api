@@ -74,6 +74,11 @@ type CreateAgentRequest struct {
 	FunctionNames     map[string]bool          `json:"-"`
 	NamespaceTools    map[string]ToolNamespace `json:"-"`
 	ToolKinds         map[string]string        `json:"-"`
+	// Only terminal tool replies from the caller, never native agent IDs or
+	// server-side instructions. These fields do not go to the cloud API.
+	ToolOutputs     map[string]string `json:"-"`
+	CallerKeyID     int64             `json:"-"`
+	CallerAccountID int64             `json:"-"`
 }
 type Run struct {
 	ID        string     `json:"id"`
@@ -81,6 +86,8 @@ type Run struct {
 	Status    string     `json:"status"`
 	Result    *string    `json:"result"`
 	ToolCalls []ToolCall `json:"-"`
+	// Reasoning is the included-channel thinking trace. Cloud Agents leave it empty.
+	Reasoning string `json:"-"`
 }
 
 // IncludedModel reports the Grok models that must run on the local included pool.

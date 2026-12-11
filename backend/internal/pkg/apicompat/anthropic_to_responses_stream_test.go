@@ -454,3 +454,71 @@ func TestAnthropicEventToResponses_ToolCallArgumentsDoneMatchesDeltas(t *testing
 			done, streamed)
 	}
 }
+
+// TestAnthropicEventToResponses_ThinkingOpensSummaryPart pins the reasoning
+// summary lifecycle Cursor and Codex require before they will stream thinking.
+//
+// Why: those clients only append summary text after
+// response.reasoning_summary_part.added. A bare reasoning_summary_text.delta
+// indexes summary[0] on an item whose summary is still [], so the delta is
+// dropped. The client then keeps the assistant message until response.completed
+// and paints the whole answer at once, with no thinking.
+func TestAnthropicEventToResponses_ThinkingOpensSummaryPart(t *testing.T) {
+	state := NewAnthropicEventToResponsesState()
+	state.Model = "claude-sonnet-4-6"
+
+	var events []ResponsesStreamEvent
+	feed := func(evt *AnthropicStreamEvent) {
+		events = append(events, AnthropicEventToResponsesEvents(evt, state)...)
+	}
+
+	idx := 0
+	feed(&AnthropicStreamEvent{Type: "message_start", Message: &AnthropicResponse{ID: "msg_1"}})
+	feed(&AnthropicStreamEvent{Type: "content_block_start", Index: &idx, ContentBlock: &AnthropicContentBlock{Type: "thinking"}})
+	feed(&AnthropicStreamEvent{Type: "content_block_delta", Index: &idx, Delta: &AnthropicDelta{Type: "thinking_delta", Thinking: "plan "}})
+	feed(&AnthropicStreamEvent{Type: "content_block_delta", Index: &idx, Delta: &AnthropicDelta{Type: "thinking_delta", Thinking: "the edit"}})
+	feed(&AnthropicStreamEvent{Type: "content_block_stop", Index: &idx})
+
+	var types []string
+	var summary string
+	var doneText string
+	var partDone string
+	for _, evt := range events {
+		types = append(types, evt.Type)
+		switch evt.Type {
+		case "response.reasoning_summary_text.delta":
+			summary += evt.Delta
+		case "response.reasoning_summary_text.done":
+			doneText = evt.Text
+		case "response.reasoning_summary_part.done":
+			if evt.Part != nil {
+				partDone = evt.Part.Text
+			}
+		}
+	}
+
+	added := indexOf(types, "response.output_item.added")
+	part := indexOf(types, "response.reasoning_summary_part.added")
+	delta := indexOf(types, "response.reasoning_summary_text.delta")
+	textDone := indexOf(types, "response.reasoning_summary_text.done")
+	partDoneAt := indexOf(types, "response.reasoning_summary_part.done")
+	itemDone := indexOf(types, "response.output_item.done")
+	if added < 0 || part < 0 || delta < 0 || textDone < 0 || partDoneAt < 0 || itemDone < 0 {
+		t.Fatalf("missing reasoning lifecycle events: %v", types)
+	}
+	if !(added < part && part < delta && delta < textDone && textDone < partDoneAt && partDoneAt < itemDone) {
+		t.Fatalf("reasoning events out of order: %v", types)
+	}
+	if summary != "plan the edit" || doneText != summary || partDone != summary {
+		t.Fatalf("summary = %q, done = %q, part = %q", summary, doneText, partDone)
+	}
+}
+
+func indexOf(items []string, want string) int {
+	for i, item := range items {
+		if item == want {
+			return i
+		}
+	}
+	return -1
+}
