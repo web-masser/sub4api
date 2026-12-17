@@ -30,6 +30,9 @@ var (
 type Inference struct {
 	Stream, IncludeUsage bool
 	Agent                CreateAgentRequest
+	// CurrentUserPrompt is empty on assistant/tool continuations. It contains
+	// only the final user's content, never the flattened conversation.
+	CurrentUserPrompt Prompt `json:"-"`
 }
 
 type message struct {
@@ -78,6 +81,7 @@ type wireRequest struct {
 	Store      bool              `json:"store"`
 	Tools      []json.RawMessage `json:"tools"`
 	ToolChoice json.RawMessage   `json:"tool_choice"`
+	Parallel   bool              `json:"parallel_tool_calls"`
 	Metadata   map[string]any    `json:"metadata"` // local annotations, not sent to the shared upstream
 	User       string            `json:"user"`
 	Cursor     *struct {
@@ -191,22 +195,63 @@ func ParseInference(body []byte, responses bool, mappedModel string) (*Inference
 		messages = append([]message{{Role: "system", Content: raw}}, messages...)
 	}
 	p := Prompt{}
+	var currentUser Prompt
+	var lastUserDigest [32]byte
+	var toolHistoryEnd int
 	var text strings.Builder
 	emitted := false
 	for i, m := range messages {
-		if err := appendTurn(&text, &p, i, m, allowTools, emitted); err != nil {
+		start := text.Len()
+		if (m.Type == "" || m.Type == "message") && strings.TrimSpace(m.Role) == "" {
+			switch {
+			case firstID(m.ToolCallID, m.CallID) != "":
+				m.Role = "tool"
+			case len(m.ToolCalls) > 0:
+				m.Role = "assistant"
+			default:
+				m.Role = "user"
+			}
+		}
+		var current *Prompt
+		if allowTools && responses {
+			switch m.Type {
+			case "function_call", "custom_tool_call", "apply_patch_call", "shell_call", "local_shell_call":
+				toolHistoryEnd = start
+			case "", "message":
+				if m.Role == "assistant" && len(m.ToolCalls) > 0 {
+					toolHistoryEnd = start
+				}
+			}
+		}
+		if i == len(messages)-1 {
+			current = &currentUser
+		}
+		if err := appendTurn(&text, &p, i, m, allowTools, emitted, current); err != nil {
 			if errors.Is(err, errSkipEmpty) {
 				continue
 			}
 			return nil, err
 		}
 		emitted = true
+		if allowTools && (m.Type == "" || m.Type == "message") && m.Role == "user" {
+			// Hash the structured turn only. A refreshed system message can
+			// move it, and tool output can itself contain a "USER:" label.
+			turn := strings.TrimPrefix(text.String()[start:], "\n\n")
+			lastUserDigest = sha256.Sum256([]byte(strings.ReplaceAll(turn, "\r\n", "\n")))
+		}
 	}
 	p.Text = text.String()
+	if allowTools {
+		for _, image := range p.Images {
+			if image.URL != "" {
+				return nil, errors.New("included channel requires inline image data; HTTP image URLs are not supported by the local SDK")
+			}
+		}
+	}
 	if strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
 		return nil, errors.New("at least one input message is required")
 	}
-	result := &Inference{Stream: w.Stream, IncludeUsage: w.StreamOptions != nil && w.StreamOptions.IncludeUsage, Agent: CreateAgentRequest{Prompt: p}}
+	result := &Inference{Stream: w.Stream, IncludeUsage: w.StreamOptions != nil && w.StreamOptions.IncludeUsage, Agent: CreateAgentRequest{Prompt: p}, CurrentUserPrompt: currentUser}
 	if mappedModel == "" {
 		mappedModel = w.Model
 	}
@@ -214,28 +259,32 @@ func ParseInference(body []byte, responses bool, mappedModel string) (*Inference
 		result.Agent.Model = &ModelSelection{ID: mappedModel}
 	}
 	if allowTools {
+		result.Agent.Responses = responses
+		result.Agent.LastUserDigest = lastUserDigest
+		result.Agent.ParallelToolCalls = w.Parallel
 		result.Agent.Tools = tools
 		// A pending SDK callback can only be resumed by a tool-output turn.
 		// A later user message must remain a new user turn, not a tool result.
-		for i := len(messages) - 1; i >= 0; i-- {
-			m := messages[i]
-			var id, value string
-			switch {
-			case m.Role == "tool" || m.Role == "function":
-				id, value = firstID(m.ToolCallID, m.CallID), rawJSONText(m.Content)
-			case m.Type == "function_call_output" || m.Type == "custom_tool_call_output" || m.Type == "local_shell_call_output" || m.Type == "shell_call_output" || m.Type == "apply_patch_call_output":
-				id, value = firstID(m.CallID, m.ToolCallID), rawJSONText(m.Output)
-			}
+		calls, tail := pendingToolTail(messages)
+		for _, m := range tail {
+			id, value := toolOutput(m)
 			if id == "" {
-				break
+				continue // metadata or an interleaved assistant call
 			}
+			// A tool may finish successfully without text (e.g. an edit).
+			// Preserve its ID even if the client serializes the result as null.
 			if result.Agent.ToolOutputs == nil {
 				result.Agent.ToolOutputs = make(map[string]string)
 			}
 			if _, dup := result.Agent.ToolOutputs[id]; dup {
 				return nil, errors.New("duplicate tool output for the same call_id")
 			}
-			result.Agent.ToolOutputs[id] = value
+			result.Agent.ToolOutputs[id] = rawJSONText(value)
+		}
+		if len(result.Agent.ToolOutputs) > 0 {
+			result.Agent.ToolOutputCalls = calls
+			result.Agent.ToolHistoryEnd = toolHistoryEnd
+			result.Agent.HasUserHistory = lastUserDigest != [32]byte{}
 		}
 		result.Agent.ToolChoice = toolChoice
 		result.Agent.DisableLocalTools = toolChoice == "none"
@@ -282,7 +331,167 @@ func ParseInference(body []byte, responses bool, mappedModel string) (*Inference
 	return result, nil
 }
 
-func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools bool, leading bool) error {
+// Recover only from the current assistant turn. An old invocation elsewhere
+// in the transcript cannot stand in for a missing call in the latest batch.
+func precedingToolCalls(history []message) []ToolCall {
+	var calls []ToolCall
+	for i := len(history) - 1; i >= 0; i-- {
+		m := history[i]
+		switch m.Type {
+		case "reasoning":
+			continue
+		case "function_call", "custom_tool_call", "apply_patch_call", "shell_call", "local_shell_call":
+			name := strings.TrimSpace(m.Name)
+			if name == "" {
+				name = strings.TrimSuffix(m.Type, "_call")
+			}
+			if ns := strings.TrimSpace(m.Namespace); ns != "" {
+				name = flattenToolName(ns, name)
+			}
+			var args string
+			switch m.Type {
+			case "function_call":
+				args = responseFunctionArguments(m)
+			case "custom_tool_call":
+				raw, _ := json.Marshal(map[string]string{"input": customCallText(m)})
+				args = string(raw)
+			case "local_shell_call", "shell_call":
+				args = string(m.Action)
+			case "apply_patch_call":
+				args = string(m.Operation)
+			}
+			calls = append(calls, ToolCall{ID: firstID(m.CallID, m.ToolCallID, m.ID), Name: name, Arguments: args})
+		case "", "message":
+			if m.Role != "assistant" && !(m.Role == "" && len(m.ToolCalls) > 0) {
+				return calls
+			}
+			for _, c := range m.ToolCalls {
+				args := c.Function.Arguments
+				if len(args) == 0 {
+					args = c.Arguments
+				}
+				calls = append(calls, ToolCall{ID: firstID(c.ID, c.CallID), Name: firstID(c.Function.Name, c.Name), Arguments: callArguments(args)})
+			}
+		default:
+			return calls
+		}
+	}
+	return calls
+}
+
+func toolOutput(m message) (string, json.RawMessage) {
+	switch m.Type {
+	case "function_call_output", "custom_tool_call_output", "local_shell_call_output", "shell_call_output", "apply_patch_call_output":
+		return firstID(m.CallID, m.ToolCallID), m.Output
+	case "", "message":
+		if m.Role == "tool" || m.Role == "function" || m.Role == "" {
+			return firstID(m.ToolCallID, m.CallID), m.Content
+		}
+	}
+	return "", nil
+}
+
+func toolMetadata(m message) bool {
+	if m.Type == "reasoning" {
+		return true
+	}
+	if (m.Type != "" && m.Type != "message") || m.Role != "assistant" || len(m.ToolCalls) != 0 {
+		return false
+	}
+	if len(m.Refusal) != 0 && !bytes.Equal(bytes.TrimSpace(m.Refusal), []byte("null")) {
+		return false
+	}
+	switch string(bytes.TrimSpace(m.Content)) {
+	case "", "null", `""`, "[]":
+		return true
+	}
+	return false
+}
+
+// A,B,out-A,out-B and A,out-A,B,out-B can represent the same response,
+// or the latter can be two independent turns. Only extend past an invocation
+// when the calls carry the same per-response marker. Never search user text
+// or merge earlier turns by tool name, adjacency or process ID.
+func pendingToolTail(messages []message) ([]ToolCall, []message) {
+	i := len(messages)
+	var last string
+	for i > 0 {
+		m := messages[i-1]
+		if id, _ := toolOutput(m); id != "" {
+			if last == "" {
+				last = id
+			}
+		} else if !toolMetadata(m) {
+			break
+		}
+		i--
+	}
+	if last == "" {
+		return nil, nil
+	}
+	group, _ := ParallelCallGroup(last)
+	if group == "" {
+		return precedingToolCalls(messages[:i]), messages[i:]
+	}
+	var calls []ToolCall
+	for i > 0 {
+		m := messages[i-1]
+		if id, _ := toolOutput(m); id != "" {
+			if prefix, _ := ParallelCallGroup(id); prefix != group {
+				break
+			}
+		} else if !toolMetadata(m) {
+			items := precedingToolCalls(messages[i-1 : i])
+			if len(items) == 0 {
+				break
+			}
+			for _, item := range items {
+				if prefix, _ := ParallelCallGroup(item.ID); prefix != group {
+					return calls, messages[i:]
+				}
+			}
+			calls = append(calls, items...)
+		}
+		i--
+	}
+	return calls, messages[i:]
+}
+
+// PendingToolOutputCallIDs returns only the final tool-output batch of a
+// complete Chat Completions or Responses history. Older output items are
+// deliberately ignored so a stale callback in prior history cannot pin a new
+// request to an account.
+func PendingToolOutputCallIDs(body []byte, responses bool) ([]string, error) {
+	// Admission needs only the history. Optional flags may be strings or
+	// numbers until the forwarding path normalizes the OpenAI envelope.
+	var w struct {
+		Messages []message       `json:"messages"`
+		Input    json.RawMessage `json:"input"`
+	}
+	if err := json.Unmarshal(body, &w); err != nil {
+		return nil, err
+	}
+	messages := w.Messages
+	if responses || (w.Input != nil && messages == nil) {
+		input := bytes.TrimSpace(w.Input)
+		if len(input) == 0 || input[0] == '"' {
+			return nil, nil
+		}
+		if err := json.Unmarshal(input, &messages); err != nil {
+			return nil, err
+		}
+	}
+	_, tail := pendingToolTail(messages)
+	var ids []string
+	for _, m := range tail {
+		if id, _ := toolOutput(m); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools bool, leading bool, current *Prompt) error {
 	switch m.Type {
 	case "", "message":
 	case "reasoning":
@@ -299,7 +508,7 @@ func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools b
 		if leading {
 			text.WriteString("\n\n")
 		}
-		fmt.Fprintf(text, "ASSISTANT:\ntool_call %s id=%s arguments=%s", strings.TrimSpace(m.Name), firstID(m.CallID, m.ID), rawJSONText(m.Arguments))
+		fmt.Fprintf(text, "ASSISTANT:\ntool_call %s id=%s arguments=%s", strings.TrimSpace(m.Name), firstID(m.CallID, m.ToolCallID, m.ID), responseFunctionArguments(m))
 		return nil
 	case "function_call_output", "custom_tool_call_output", "local_shell_call_output", "shell_call_output", "apply_patch_call_output":
 		if !allowTools {
@@ -317,12 +526,9 @@ func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools b
 		if leading {
 			text.WriteString("\n\n")
 		}
-		input := rawJSONText(m.Input)
-		if input == "" {
-			input = rawJSONText(m.Arguments)
-		}
+		input := customCallText(m)
 		encoded, _ := json.Marshal(map[string]string{"input": input})
-		fmt.Fprintf(text, "ASSISTANT:\ntool_call %s id=%s arguments=%s", strings.TrimSpace(m.Name), firstID(m.CallID, m.ID), encoded)
+		fmt.Fprintf(text, "ASSISTANT:\ntool_call %s id=%s arguments=%s", strings.TrimSpace(m.Name), firstID(m.CallID, m.ToolCallID, m.ID), encoded)
 		return nil
 	case "apply_patch_call":
 		if !allowTools {
@@ -346,7 +552,7 @@ func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools b
 			name = "apply_patch"
 		}
 		encoded, _ := json.Marshal(map[string]string{"input": patch})
-		fmt.Fprintf(text, "ASSISTANT:\ntool_call %s id=%s arguments=%s", name, firstID(m.CallID, m.ID), encoded)
+		fmt.Fprintf(text, "ASSISTANT:\ntool_call %s id=%s arguments=%s", name, firstID(m.CallID, m.ToolCallID, m.ID), encoded)
 		return nil
 	case "local_shell_call", "shell_call":
 		if !allowTools {
@@ -364,7 +570,7 @@ func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools b
 			}
 		}
 		encoded, _ := json.Marshal(map[string]string{"command": shellCommandText(m)})
-		fmt.Fprintf(text, "ASSISTANT:\ntool_call %s id=%s arguments=%s", name, firstID(m.CallID, m.ID), encoded)
+		fmt.Fprintf(text, "ASSISTANT:\ntool_call %s id=%s arguments=%s", name, firstID(m.CallID, m.ToolCallID, m.ID), encoded)
 		return nil
 	default:
 		note, err := looseItemText(p, m)
@@ -380,16 +586,6 @@ func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools b
 		fmt.Fprintf(text, "ASSISTANT:\n%s", note)
 		return nil
 	}
-	if strings.TrimSpace(m.Role) == "" {
-		switch {
-		case firstID(m.ToolCallID, m.CallID) != "":
-			m.Role = "tool"
-		case len(m.ToolCalls) > 0:
-			m.Role = "assistant"
-		default:
-			m.Role = "user"
-		}
-	}
 	switch m.Role {
 	case "user", "assistant", "system", "developer":
 	case "tool", "function":
@@ -400,6 +596,7 @@ func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools b
 		return fmt.Errorf("message %d: unsupported or missing role", i)
 	}
 	var body strings.Builder
+	firstImage := len(p.Images)
 	contentEmpty := len(bytes.TrimSpace(m.Content)) == 0 || bytes.Equal(bytes.TrimSpace(m.Content), []byte("null"))
 	if !contentEmpty {
 		if err := appendContent(&body, p, m); err != nil && !errors.Is(err, errEmptyContent) {
@@ -408,6 +605,10 @@ func appendTurn(text *strings.Builder, p *Prompt, i int, m message, allowTools b
 			}
 			body.Reset()
 		}
+	}
+	if current != nil && m.Role == "user" {
+		current.Text = strings.TrimSpace(body.String())
+		current.Images = p.Images[firstImage:]
 	}
 	var extra string
 	if allowTools {
@@ -1042,6 +1243,46 @@ func skipJSONKey(key string) bool {
 	default:
 		return false
 	}
+}
+
+func customCallText(m message) string {
+	if len(m.Input) == 0 {
+		return rawJSONText(m.Arguments)
+	}
+	return rawJSONText(m.Input)
+}
+
+// A Responses proxy may put a function object in input, or concatenate
+// the full argument delta with the done snapshot. Collapse only identical
+// complete objects, never a partial prefix, conflicting copies or free text.
+// Render the same value into the history that we later verify.
+func responseFunctionArguments(m message) string {
+	if !strings.HasPrefix(firstID(m.CallID, m.ToolCallID, m.ID), "call_ci_") {
+		return rawJSONText(m.Arguments)
+	}
+	raw := m.Arguments
+	if len(raw) == 0 {
+		raw = m.Input
+	}
+	args := callArguments(raw)
+	s := strings.TrimSpace(args)
+	if !strings.HasPrefix(s, "{") || !strings.HasSuffix(s, "}") || json.Valid([]byte(s)) {
+		return args
+	}
+	d := json.NewDecoder(strings.NewReader(s))
+	var first json.RawMessage
+	if d.Decode(&first) != nil {
+		return args
+	}
+	object := string(first)
+	rest := strings.TrimSpace(s[d.InputOffset():])
+	for copies := 1; copies < 4 && strings.HasPrefix(rest, object); copies++ {
+		rest = strings.TrimSpace(rest[len(object):])
+		if rest == "" {
+			return object
+		}
+	}
+	return args
 }
 
 func callArguments(raw json.RawMessage) string {

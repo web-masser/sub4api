@@ -165,7 +165,10 @@
                 </button>
               </div>
             </div>
-            <button v-if="activeTab !== 'errors'" type="button" @click="exportToCSV" :disabled="exporting" class="btn btn-primary">
+            <button v-if="activeTab === 'errors'" type="button" @click="exportErrorsToExcel" :disabled="errorExporting" class="btn btn-primary">
+              {{ errorExporting ? t('usage.exporting') : t('usage.exportExcel') }}
+            </button>
+            <button v-else type="button" @click="exportToCSV" :disabled="exporting" class="btn btn-primary">
               {{ exporting ? t('usage.exporting') : t('usage.exportCsv') }}
             </button>
           </div>
@@ -219,6 +222,14 @@
         @ipGeoBatchFailed="handleIpGeoBatchFailed"
       />
     </div>
+    <UsageExportProgress
+      :show="errorExportProgress.show"
+      :progress="errorExportProgress.progress"
+      :current="errorExportProgress.current"
+      :total="errorExportProgress.total"
+      :estimated-time="errorExportProgress.estimatedTime"
+      @cancel="cancelErrorExport"
+    />
   </AppLayout>
 
 </template>
@@ -234,6 +245,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
+import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
@@ -245,6 +257,7 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffort } from '@/utils/format'
 import { getBillingModeLabel, getDisplayBillingMode as resolveDisplayBillingMode } from '@/utils/billingMode'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
+import { useUsageExcelExport } from '@/composables/useUsageExcelExport'
 import type {
   ApiKey,
   EndpointStat,
@@ -258,7 +271,7 @@ import type {
   UserErrorRequest,
 } from '@/types'
 import type { Column } from '@/components/common/types'
-import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
+import { COMMON_ERROR_STATUS_CODES, numericRequestTypeKind, requestTypeLabelKey } from '@/utils/errorBadges'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -280,6 +293,8 @@ const chartsLoading = ref(false)
 const modelStatsLoading = ref(false)
 const endpointStatsLoading = ref(false)
 const exporting = ref(false)
+const { exportExcel, exportProgress: errorExportProgress, cancelExport: cancelErrorExport } = useUsageExcelExport()
+const errorExporting = computed(() => errorExportProgress.show)
 const errorRows = ref<UserErrorRequest[]>([])
 const errorLoading = ref(false)
 const errorPage = ref(1)
@@ -907,6 +922,44 @@ const loadErrors = async () => {
   } finally {
     if (seq === errorReqSeq) errorLoading.value = false
   }
+}
+
+const exportErrorsToExcel = async () => {
+  if (errorExporting.value) return
+  const params = {
+    start_date: startDate.value,
+    end_date: endDate.value,
+    model: (errorFilter.value.model ?? '').trim() || undefined,
+    category: errorFilter.value.category || undefined,
+    api_key_id: errorFilter.value.api_key_id ?? undefined,
+    status_code: errorFilter.value.status_code ?? undefined,
+    sort_by: errorSortBy.value,
+    sort_order: errorSortOrder.value,
+  }
+
+  await exportExcel<UserErrorRequest>({
+      filename: `usage_errors_${startDate.value}_to_${endDate.value}.xlsx`,
+      sheetName: 'Errors',
+      headers: [
+        t('usage.errors.recordId'), t('usage.errors.time'), t('usage.errors.keyName'),
+        t('usage.errors.keyDeletedColumn'), t('usage.errors.model'), t('usage.errors.endpoint'),
+        'IP', t('admin.usage.group'), t('usage.type'), t('usage.errors.platform'),
+        t('usage.errors.category'), t('usage.errors.status'), t('usage.errors.message'), t('usage.userAgent'),
+      ],
+      loadPage: (page, signal) => usageAPI.listMyErrorRequests(
+        { ...params, page, page_size: 100 },
+        { signal }
+      ),
+      toRow: (row) => {
+        const kind = numericRequestTypeKind(row.request_type, row.stream)
+        return [
+          row.id, row.created_at, row.key_name, t(row.key_deleted ? 'common.yes' : 'common.no'),
+          row.model, row.inbound_endpoint, row.client_ip || '', row.group_name || '',
+          kind ? t(requestTypeLabelKey(kind)) : '', row.platform, t('usage.errors.categories.' + row.category),
+          row.status_code, row.message, row.user_agent || '',
+        ]
+      },
+  })
 }
 
 const onErrorSort = (sortBy: string, sortOrder: 'asc' | 'desc') => {

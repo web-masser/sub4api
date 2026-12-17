@@ -23,6 +23,7 @@ import (
 	"github.com/MACOS-DO/sub4api/internal/pkg/antigravity"
 	"github.com/MACOS-DO/sub4api/internal/pkg/claude"
 	"github.com/MACOS-DO/sub4api/internal/pkg/cursorcloud"
+	"github.com/MACOS-DO/sub4api/internal/pkg/cursorkeys"
 	infraerrors "github.com/MACOS-DO/sub4api/internal/pkg/errors"
 	"github.com/MACOS-DO/sub4api/internal/pkg/geminicli"
 	"github.com/MACOS-DO/sub4api/internal/pkg/openai"
@@ -841,6 +842,20 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
+	// Only the admin list gets a batch of redacted local windows. A monitoring
+	// failure must not prevent viewing or editing unrelated accounts.
+	var cursorStates map[int64][]cursorkeys.Status
+	if reader, ok := h.adminService.(service.CursorKeyStatusReader); ok {
+		var cursorAccounts []*service.Account
+		for i := range accounts {
+			if accounts[i].Platform == service.PlatformCursor {
+				cursorAccounts = append(cursorAccounts, &accounts[i])
+			}
+		}
+		if len(cursorAccounts) > 0 {
+			cursorStates, _ = reader.CursorKeyStatuses(c.Request.Context(), cursorAccounts)
+		}
+	}
 	// Build response with concurrency info
 	result := make([]AccountWithConcurrency, len(accounts))
 	for i := range accounts {
@@ -852,6 +867,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 				accountResponse.GroupIDs = filterSimpleModeGroupIDs(accountResponse.GroupIDs, simpleModeCompositeServiceGroupIDs(acc))
 			}
 		}
+		accountResponse.CursorKeys = cursorStates[acc.ID]
 		if event, ok := ticketEvents[acc.ID]; ok {
 			accountResponse.CodexTicketLatestEvent = &event
 		}

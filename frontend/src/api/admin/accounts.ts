@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from '../client'
+import type { CursorKeyConfig, CursorKeyStatus } from '@/utils/cursorKeys'
 import type { OpenAIReferralRefreshResult, OpenAIReferralSendResult } from '@/types/openaiReferrals'
 import type {
   Account,
@@ -176,6 +177,17 @@ export async function listWithEtag(
  */
 export async function getById(id: number): Promise<Account> {
   const { data } = await apiClient.get<Account>(`/admin/accounts/${id}`)
+  return data
+}
+
+export async function getCursorEditKeys(id: number, signal?: AbortSignal): Promise<CursorKeyConfig[]> {
+  const { data } = await apiClient.get<CursorKeyConfig[]>(`/admin/accounts/${id}/cursor-edit-keys`, { signal })
+  return data
+}
+
+export async function getCursorKeyStatuses(ids: number[], signal?: AbortSignal): Promise<Record<number, CursorKeyStatus[]>> {
+  const params = new URLSearchParams(ids.map(id => ['id', String(id)]))
+  const { data } = await apiClient.get<Record<number, CursorKeyStatus[]>>('/admin/accounts/cursor-key-status', { params, signal })
   return data
 }
 
@@ -1179,6 +1191,8 @@ export async function detectOpenAIRequestTimezone(id: number): Promise<Account> 
 }
 
 export const accountsAPI = {
+  getCursorEditKeys,
+  getCursorKeyStatuses,
   list,
   listWithEtag,
   getOpenAIRequestTimezones,

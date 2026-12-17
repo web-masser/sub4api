@@ -1613,7 +1613,11 @@
           :platform="form.platform"
           :plan="currentOpenCodeOrCNMode()"
         />
-        <div>
+        <div v-if="form.platform === 'cursor'" class="space-y-4">
+          <CursorKeysField v-model="cursorKeysDraft" />
+          <CursorIdentityRepliesField v-model="cursorIdentityRepliesDraft" />
+        </div>
+        <div v-else>
           <label class="input-label">{{ t('admin.accounts.apiKeyRequired') }}</label>
           <input
             v-model="apiKeyValue"
@@ -4189,6 +4193,9 @@
 
 <script setup lang="ts">
 import OpenAIBPSAccountFields from './OpenAIBPSAccountFields.vue'
+import CursorIdentityRepliesField from './CursorIdentityRepliesField.vue'
+import CursorKeysField from './CursorKeysField.vue'
+import { cursorKeysForSave, newCursorKey } from '@/utils/cursorKeys'
 import { newBPSAccountDraft, bpsCredentials } from '@/utils/openaiBps'
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -4491,6 +4498,8 @@ const accountCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_acco
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
 const apiKeyBaseUrl = ref('https://api.anthropic.com')
 const apiKeyValue = ref('')
+const cursorKeysDraft = ref([newCursorKey()])
+const cursorIdentityRepliesDraft = ref<string[]>([])
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
   upstreamGroupSyncEnabled.value = enabled
@@ -4741,7 +4750,8 @@ const upstreamGroupSource = computed(() => {
 })
 
 const syncPreviewCredentials = computed(() => {
-  if (!apiKeyValue.value) return undefined
+  const apiKey = form.platform === 'cursor' ? cursorKeysDraft.value[0]?.key.trim() : apiKeyValue.value
+  if (!apiKey) return undefined
   const modelMapping = buildModelMappingObject(
     modelRestrictionMode.value,
     allowedModels.value,
@@ -4751,7 +4761,7 @@ const syncPreviewCredentials = computed(() => {
     platform: form.platform,
     type: form.type,
     base_url: previewBaseUrl.value || undefined,
-    api_key: apiKeyValue.value,
+    api_key: apiKey,
     ...(modelMapping ? { model_mapping: modelMapping } : {})
   }
 })
@@ -5719,6 +5729,9 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
 // Cursor boundary. Leave switches between all existing providers unchanged.
 watch(() => form.platform === 'cursor', () => {
   apiKeyValue.value = ''
+  cursorKeysDraft.value = [newCursorKey()]
+  form.credentials = {}
+  if (form.platform !== 'cursor') cursorIdentityRepliesDraft.value = []
 }, { flush: 'sync' })
 
 const submitCreateAccount = async (payload: CreateAccountRequest) => {
@@ -5806,6 +5819,8 @@ const resetForm = () => {
   adaptiveBaseUrls.value = { chat_completions: '', anthropic: '', responses: '' }
   apiKeyBaseUrl.value = 'https://api.anthropic.com'
   apiKeyValue.value = ''
+  cursorKeysDraft.value = [newCursorKey()]
+  cursorIdentityRepliesDraft.value = []
   upstreamRequestIdHeader.value = ''
   upstreamBillingAutoProbeEnabled.value = true
   upstreamGroupSyncEnabled.value = false
@@ -6328,7 +6343,12 @@ const handleSubmit = async () => {
   }
 
   // For apikey type, create directly
-  if (!apiKeyValue.value.trim()) {
+  const cursorKeys = form.platform === 'cursor' ? cursorKeysForSave(cursorKeysDraft.value) : null
+  if (form.platform === 'cursor' && !cursorKeys) {
+    appStore.showError(t('admin.accounts.cursorKeys.invalid'))
+    return
+  }
+  if (!cursorKeys && !apiKeyValue.value.trim()) {
     appStore.showError(t('admin.accounts.pleaseEnterApiKey'))
     return
   }
@@ -6348,7 +6368,8 @@ const handleSubmit = async () => {
   // Build credentials with optional model mapping
   const credentials: Record<string, unknown> = {
     base_url: form.platform === 'cursor' ? apiKeyBaseUrlPlaceholder.value : apiKeyBaseUrl.value.trim() || defaultBaseUrl,
-    api_key: apiKeyValue.value.trim()
+    api_key: cursorKeys ? cursorKeys[0].key : apiKeyValue.value.trim(),
+    ...(cursorKeys ? { cursor_api_keys: cursorKeys } : {})
   }
   if (form.platform === 'gemini' && isOfficialGeminiBaseUrl(apiKeyBaseUrl.value)) {
     credentials.tier_id = geminiTierAIStudio.value
@@ -6455,11 +6476,16 @@ const handleSubmit = async () => {
 
   form.credentials = credentials
   const extra = buildWebSearchExtra(buildAnthropicExtra(buildOpenAIExtra()))
+  let finalExtra = withUpstreamRequestIdHeader(extra)
+  if (form.platform === 'cursor') {
+    const replies = cursorIdentityRepliesDraft.value.map((reply) => reply.trim()).filter(Boolean)
+    if (replies.length) finalExtra = { ...finalExtra, cursor_identity_replies: replies }
+  }
 
   await doCreateAccount({
     ...form,
     group_ids: form.group_ids,
-    extra: withUpstreamRequestIdHeader(extra),
+    extra: finalExtra,
     upstream_billing_probe_enabled: form.platform !== 'cursor' && upstreamBillingAutoProbeEnabled.value,
     upstream_billing_group_sync_enabled: form.platform !== 'cursor' && upstreamGroupSyncEnabled.value,
     auto_pause_on_expired: autoPauseOnExpired.value

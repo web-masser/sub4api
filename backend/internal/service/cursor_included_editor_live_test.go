@@ -31,7 +31,7 @@ func TestCursorIncludedEditorLive(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	acct := &Account{Platform: PlatformCursor, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": key}}
-	gw := &OpenAIGatewayService{httpUpstream: rejectCloudAgents{}}
+	gw := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: rejectCloudAgents{}}
 	router := gin.New()
 	for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
 		router.POST(path, func(c *gin.Context) {

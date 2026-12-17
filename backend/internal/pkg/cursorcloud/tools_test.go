@@ -1,9 +1,146 @@
 package cursorcloud
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
+
+func TestCursorInferencePreservesUnicodeWorkspacePath(t *testing.T) {
+	const path = `E:\中转项目\omni\OmniRoute\README.md`
+	body, err := json.Marshal(map[string]any{
+		"model": "grok-4.7",
+		"messages": []map[string]string{{
+			"role":    "user",
+			"content": "Read this file: " + path,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ParseInference(body, false, "grok-4.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Agent.Prompt.Text, path) {
+		t.Fatalf("workspace path changed during request parsing: %q", got.Agent.Prompt.Text)
+	}
+}
+
+func TestIncludedToolOutputsPreserveLongUTF8FileContents(t *testing.T) {
+	const toolCallID = "call_ci_utf8_contents"
+	contents := strings.Repeat("山川、鹈鹕🪶：远方的田野与小路。\n", 1400)
+	if len([]rune(contents)) < 8000 {
+		t.Fatalf("test payload must exceed 8000 characters: %d", len([]rune(contents)))
+	}
+
+	tests := []struct {
+		name      string
+		responses bool
+	}{
+		{name: "chat_completions"},
+		{name: "responses", responses: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var body map[string]any
+			if tt.responses {
+				body = map[string]any{
+					"model": "grok-4.7",
+					"input": []any{
+						map[string]string{"role": "user", "content": "继续编辑这个文件"},
+						map[string]any{"type": "function_call_output", "call_id": toolCallID, "output": contents},
+					},
+					"tools": []any{map[string]any{"type": "function", "name": "write_file", "parameters": map[string]any{"type": "object"}}},
+				}
+			} else {
+				body = map[string]any{
+					"model": "grok-4.7",
+					"messages": []any{
+						map[string]string{"role": "user", "content": "继续编辑这个文件"},
+						map[string]any{"role": "tool", "tool_call_id": toolCallID, "content": contents},
+					},
+					"tools": []any{map[string]any{"type": "function", "function": map[string]any{"name": "write_file", "parameters": map[string]any{"type": "object"}}}},
+				}
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ParseInference(raw, tt.responses, "grok-4.7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantTail := "TOOL id=" + toolCallID + ":\n" + contents
+			if !strings.HasSuffix(got.Agent.Prompt.Text, wantTail) {
+				t.Fatalf("tool output changed during %s parsing: got_tail=%q want_bytes=%d", tt.name, tailForTest(got.Agent.Prompt.Text, 96), len(wantTail))
+			}
+		})
+	}
+}
+
+func TestIncludedImageInputsSupportChatAndResponsesInlineImages(t *testing.T) {
+	const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a10kAAAAASUVORK5CYII="
+	tests := []struct {
+		name      string
+		responses bool
+		body      string
+	}{
+		{
+			name: "chat_completions",
+			body: `{"model":"grok-4.7","messages":[{"role":"user","content":[{"type":"text","text":"这是什么？"},{"type":"image_url","image_url":{"url":"data:image/png;base64,` + imageData + `"}}]}]}`,
+		},
+		{
+			name:      "responses",
+			responses: true,
+			body:      `{"model":"grok-4.7","input":[{"role":"user","content":[{"type":"input_text","text":"这是什么？"},{"type":"input_image","image_url":"data:image/png;base64,` + imageData + `"}]}]}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseInference([]byte(tc.body), tc.responses, "grok-4.7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Agent.Prompt.Images) != 1 {
+				t.Fatalf("parsed images = %+v", got.Agent.Prompt.Images)
+			}
+			image := got.Agent.Prompt.Images[0]
+			if image.MIMEType != "image/png" || image.Data != imageData || image.URL != "" {
+				t.Fatalf("parsed image = %+v", image)
+			}
+			if !strings.Contains(got.Agent.Prompt.Text, "这是什么？") || !strings.Contains(got.Agent.Prompt.Text, "[image 1]") {
+				t.Fatalf("prompt text lost its image reference: %q", got.Agent.Prompt.Text)
+			}
+		})
+	}
+}
+
+func TestIncludedImageURLIsRejectedButCloudImageURLRemainsSupported(t *testing.T) {
+	const url = "https://images.example.test/photo.png"
+	included := []byte(`{"model":"grok-4.7","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"` + url + `"}}]}]}`)
+	if _, err := ParseInference(included, false, "grok-4.7"); err == nil || !strings.Contains(err.Error(), "HTTP image URLs are not supported") {
+		t.Fatalf("included HTTP image URL error = %v", err)
+	}
+
+	cloud := []byte(`{"model":"composer-latest","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"` + url + `"}}]}]}`)
+	got, err := ParseInference(cloud, false, "composer-latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Agent.Prompt.Images) != 1 || got.Agent.Prompt.Images[0].URL != url {
+		t.Fatalf("cloud image URL changed: %+v", got.Agent.Prompt.Images)
+	}
+}
+
+func tailForTest(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) > maxRunes {
+		runes = runes[len(runes)-maxRunes:]
+	}
+	return string(runes)
+}
 
 func TestIncludedGrokAcceptsFunctionToolsAndHistory(t *testing.T) {
 	body := []byte(`{"model":"grok-4.7","messages":[{"role":"user","content":"write it"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"a.txt\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"wrote a.txt"}],"tools":[{"type":"function","function":{"name":"write_file","description":"Write a file","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}]}`)
@@ -208,7 +345,7 @@ func TestOpenAIExtraMissingAndEmptyFieldsAreCompatible(t *testing.T) {
 		`{"role":"tool","tool_call_id":"call_search","content":null},` +
 		`{"role":"tool","tool_call_id":"call_obj","content":{"stdout":"OBJECT-OUT","stderr":"","cache_control":{"type":"ephemeral"}}},` +
 		`{"role":"user","content":{"type":"text","text":"continue","annotations":[{"type":"file"}]}},` +
-		`{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://images.example/a.png","detail":"high"},"detail":"high"},{"type":"input_image","image_url":"https://images.example/b.png","detail":"low"},{"type":"refusal","refusal":""}]}` +
+		`{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ==","detail":"high"},"detail":"high"},{"type":"input_image","image_url":"data:image/jpeg;base64,Yg==","detail":"low"},{"type":"refusal","refusal":""}]}` +
 		`],"tools":[null,{"type":"function","function":{"name":"list","parameters":[],"strict":true}},{"type":"function","function":{"name":"search"}},{"type":"web_search_20250305"}]}`)
 	got, err := ParseInference(body, false, "grok-4.7")
 	if err != nil {

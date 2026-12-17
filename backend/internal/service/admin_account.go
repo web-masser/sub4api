@@ -416,7 +416,7 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 // Grok media eligibility helpers live in account_grok_media_eligibility.go.
 
 func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]any) (*Account, error) {
-	if err := validateCursorAccount(input.Platform, input.Type, input.Credentials); err != nil {
+	if err := prepareCursorCredentials(input.Platform, input.Type, input.Credentials); err != nil {
 		return nil, err
 	}
 	if input.Platform == PlatformTypeSafe && input.Type != AccountTypeAPIKey {
@@ -506,6 +506,10 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
 	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
+	if err != nil {
+		return nil, err
+	}
+	accountExtra, err = normalizeCursorIdentityRepliesExtra(input.Platform, accountExtra)
 	if err != nil {
 		return nil, err
 	}
@@ -630,6 +634,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		if err != nil {
 			return nil, err
 		}
+		normalizedExtra, err = normalizeCursorIdentityRepliesExtra(account.Platform, normalizedExtra)
+		if err != nil {
+			return nil, err
+		}
 		normalizedExtra, err = normalizeGrokMediaEligibilityUpdateExtra(account, input, normalizedExtra)
 		if err != nil {
 			return nil, err
@@ -719,6 +727,11 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 		if account.IsOpenAIBPS() {
 			account.Credentials = input.Credentials
+		} else if account.Platform == PlatformCursor {
+			account.Credentials, err = mergeCursorCredentials(account.Credentials, input.Credentials)
+			if err != nil {
+				return nil, err
+			}
 		} else {
 			account.Credentials = MergePreservingSensitiveCreds(account.Credentials, input.Credentials)
 		}
@@ -732,7 +745,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		// Strip SSO/password residue that must never sit next to OAuth tokens.
 		account.Credentials = SanitizeStoredCredentials(account.Platform, account.Credentials)
 	}
-	if err := validateCursorAccount(account.Platform, account.Type, account.Credentials); err != nil {
+	if err := prepareCursorCredentials(account.Platform, account.Type, account.Credentials); err != nil {
 		return nil, err
 	}
 	// 放在 credentials 分支之外：只改账号类型（不带 credentials）的更新同样要拦，
@@ -1163,8 +1176,14 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// 影子账号绝不持有凭据:批量更新携带凭据时,目标中不得含影子(外审 G5,与单账号
 	// UpdateAccount 守卫对齐)。覆盖显式 IDs 与 filter 解析出的 IDs(此处 AccountIDs 已解析完成)。
 	if len(input.Credentials) > 0 {
+		if _, pool := input.Credentials[cursorAPIKeysField]; pool {
+			return nil, infraerrors.BadRequest("CURSOR_EDIT_POOL", "Edit Cursor key pools on individual accounts")
+		}
 		for _, acc := range cachedTargets {
 			if acc != nil && acc.Platform == PlatformCursor {
+				if _, key := input.Credentials["api_key"]; key && acc.Credentials[cursorAPIKeysField] != nil {
+					return nil, infraerrors.BadRequest("CURSOR_EDIT_POOL", "Edit the Cursor key pool to replace a key")
+				}
 				creds := shallowCopyMap(acc.Credentials)
 				for k, v := range input.Credentials {
 					creds[k] = v

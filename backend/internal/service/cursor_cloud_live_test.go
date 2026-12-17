@@ -103,7 +103,7 @@ func TestCursorCloudLive(t *testing.T) {
 	up := &cursorLiveTransport{t: t, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	defer up.client.CloseIdleConnections()
 	account := &Account{Platform: PlatformCursor, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": key}}
-	gateway := &OpenAIGatewayService{httpUpstream: up}
+	gateway := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: up}
 	client, err := cursorAccountClient(account, up, gateway.validateUpstreamBaseURL)
 	if err != nil {
 		t.Fatal(err)

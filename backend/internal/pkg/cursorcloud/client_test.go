@@ -450,6 +450,54 @@ func TestNewAPIChannelHiPayloadsBecomeTheSameCursorCreate(t *testing.T) {
 	}
 }
 
+func TestCursorQuotaFeedbackFromRunStream(t *testing.T) {
+	for _, tc := range []struct {
+		event, body string
+		disabled    bool
+	}{
+		{"error", `{"code":"insufficient_quota","message":"private"}`, true},
+		{"response.failed", `{"response":{"status":"failed","error":{"code":"upstream_error","message":"Increase limits for faster responses You're out of usage. Switch to Auto or Composer 2.5, or ask your admin to increase your limit to continue."}}}`, true},
+		{"assistant", `{"code":"insufficient_quota","message":"You're out of usage."}`, false},
+	} {
+		data := "event: " + tc.event + "\ndata: " + tc.body + "\n\n" +
+			"event: result\ndata: {\"runId\":\"r\",\"status\":\"FINISHED\",\"text\":\"ok\"}\n\n"
+		c, _ := NewClient(func(*http.Request) (*http.Response, error) { return mockResponse(200, data), nil }, "key")
+		observed := false
+		c.OnHTTPError = func(e *HTTPError) { observed = e.Exhausted() }
+		_, err := c.Wait(context.Background(), Run{ID: "r", AgentID: "a", Status: "RUNNING"}, nil)
+		if observed != tc.disabled || (err != nil) != tc.disabled || (err != nil && strings.Contains(err.Error(), "private")) {
+			t.Fatalf("event %s: observed=%t err=%v", tc.event, observed, err)
+		}
+	}
+}
+
+func TestCursorProviderQuotaFeedback(t *testing.T) {
+	for _, tc := range []struct {
+		code, message       string
+		exhausted, rateOnly bool
+	}{
+		{"insufficient_quota", "", true, false},
+		{"quota_exhausted", "", true, false},
+		{"rate_limit_exceeded", "", false, true},
+		{"resource_exhausted", "try again later", false, true},
+		{"", "unknown 429", false, true},
+		{"usage_limit_exceeded", "out of credits", true, false},
+		{"usage_limit_exceeded", "enable on-demand billing", false, false},
+		{"usage_limit_exceeded", "temporary limit reached", false, true},
+		{"", "Increase limits for faster responses\nYou’re out of usage. Switch to Auto.", true, false},
+		{"upstream_error", "You are out of usage.", true, false},
+		{"upstream_error", "Increase limits for faster responses", false, true},
+		{"resource_exhausted", "You’re out of usage data for this request", false, true},
+		{"", "If you're out of usage, ask your admin", false, true},
+		{"usage_limit_exceeded", "On-demand billing must be enabled", false, false},
+	} {
+		e := ProviderError(429, tc.code, tc.message)
+		if e.Exhausted() != tc.exhausted || e.RateLimited() != tc.rateOnly {
+			t.Errorf("incorrect classification for %q (%q): exhausted=%t, limited=%t", tc.code, tc.message, e.Exhausted(), e.RateLimited())
+		}
+	}
+}
+
 func TestUsageLimitErrorCodeIsExposedWithoutTheResponseBody(t *testing.T) {
 	secret := "https://www.cursor.com/dashboard?tab=settings&token=secret-value"
 	body := `{"error":{"code":"usage_limit_exceeded","message":"On-demand usage is required. Enable on-demand usage for your team at ` + secret + `"}}`

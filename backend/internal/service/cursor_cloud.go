@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MACOS-DO/sub4api/internal/pkg/cursorcloud"
+	"github.com/MACOS-DO/sub4api/internal/pkg/cursorkeys"
 	infraerrors "github.com/MACOS-DO/sub4api/internal/pkg/errors"
 	"github.com/gin-gonic/gin"
 )
@@ -17,29 +18,44 @@ var errCursorBearerUnsupported = errors.New("Cursor API keys are only available 
 // Validate on save and again before transmission: imported or legacy rows must
 // not bypass the API-key-only and fixed-origin constraints.
 func validateCursorAccount(platform, typ string, credentials map[string]any) error {
+	_, err := validatedCursorKeys(platform, typ, credentials)
+	return err
+}
+
+func validatedCursorKeys(platform, typ string, credentials map[string]any) ([]cursorkeys.Config, error) {
 	if platform != PlatformCursor {
-		return nil
+		if _, exists := credentials[cursorAPIKeysField]; exists {
+			return nil, infraerrors.BadRequest("NOT_CURSOR_ACCOUNT", "A Cursor key pool is only valid on a Cursor account")
+		}
+		return nil, nil
 	}
-	key, _ := credentials["api_key"].(string)
-	if typ != AccountTypeAPIKey || !cursorcloud.ValidAPIKeyFormat(key) {
-		return infraerrors.BadRequest("CURSOR_INVALID_KEY", "Cursor Cloud Agents requires an API key account with a nonempty api_key")
+	if typ != AccountTypeAPIKey {
+		return nil, infraerrors.BadRequest("CURSOR_INVALID_KEY", "Cursor Cloud Agents requires an API key account")
 	}
 	if value, ok := credentials["base_url"]; ok {
 		base, ok := value.(string)
 		base = strings.TrimRight(strings.TrimSpace(base), "/")
 		if !ok || (base != "" && base != cursorcloud.BaseURL && base != cursorcloud.BaseURL+"/v1") {
-			return infraerrors.BadRequest("CURSOR_INVALID_BASE_URL", "Cursor accounts only support https://api.cursor.com")
+			return nil, infraerrors.BadRequest("CURSOR_INVALID_BASE_URL", "Cursor accounts only support https://api.cursor.com")
 		}
 	}
-	return nil
+	return cursorKeyConfigs(credentials)
 }
 
 func cursorAccountClient(account *Account, upstream HTTPUpstream, validateURL func(string) (string, error)) (*cursorcloud.Client, error) {
-	if account == nil || account.Platform != PlatformCursor || upstream == nil || validateURL == nil {
+	if account == nil {
 		return nil, errors.New("Cursor account transport is unavailable")
 	}
-	if err := validateCursorAccount(account.Platform, account.Type, account.Credentials); err != nil {
+	keys, err := CursorKeysForEdit(account)
+	if err != nil {
 		return nil, err
+	}
+	return cursorAccountClientWithKey(account, upstream, validateURL, keys[0].Key)
+}
+
+func cursorAccountClientWithKey(account *Account, upstream HTTPUpstream, validateURL func(string) (string, error), key string) (*cursorcloud.Client, error) {
+	if account == nil || account.Platform != PlatformCursor || upstream == nil || validateURL == nil {
+		return nil, errors.New("Cursor account transport is unavailable")
 	}
 	if _, err := validateURL(cursorcloud.BaseURL); err != nil {
 		return nil, errors.New("Cursor upstream is not allowed by URL policy")
@@ -47,7 +63,7 @@ func cursorAccountClient(account *Account, upstream HTTPUpstream, validateURL fu
 	proxy := upstreamModelsProxyURL(account)
 	return cursorcloud.NewClient(func(req *http.Request) (*http.Response, error) {
 		return upstream.Do(req.WithContext(WithHTTPUpstreamRedirectsDisabled(req.Context())), proxy, account.ID, account.Concurrency)
-	}, account.GetCredential("api_key"))
+	}, key)
 }
 
 func (s *AccountTestService) testCursorConnection(c *gin.Context, account *Account) error {

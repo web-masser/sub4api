@@ -10,6 +10,37 @@ export default {
         success: '401自动授权数量已设置为 {count}',
         failed: '设置401自动授权数量失败'
       },
+    cursorKeys: {
+      title: 'Cursor API Key',
+      hint: '从可用 Key 中随机分配。每分钟请求数按网关最近 60 秒滚动统计，达到上限后自动冷却。账号总并发限制仍然生效。测试连接和同步模型使用第一个 Key。',
+      rpm: '每分钟请求上限',
+      concurrency: '最大并发',
+      add: '添加 Key',
+      hide: '隐藏 Key',
+      reveal: '显示所有 Key',
+      invalid: '请填写 1–64 个不重复的有效 Key。每分钟请求上限为 1–10000，最大并发为 1–1000，均须为整数。',
+      loadFailed: '未能读取 Cursor Key，请重新验证或重试。',
+      window: '本账号近 60 秒',
+      active: '本账号并发',
+      sharedUsage: '此 Key 在整个网关近 60 秒共 {requests} 次，当前并发 {active}。表中计数仅属于本账号，限流与额度耗尽按实际 Key 生效。',
+      balance: '剩余额度',
+      balanceHint: 'Cursor 未提供此 Key 的剩余额度。仅在明确返回额度耗尽后显示 0。',
+      unknown: '未知',
+      state: '状态',
+      ready: '可用',
+      busy: '并发已满',
+      cooling: '冷却至',
+      disabled: '额度耗尽，已禁用',
+      unavailable: '暂时无法获取 Key 状态',
+      stale: '刷新失败，显示上次状态'
+    },
+    cursorIdentityReplies: {
+      label: '自称回答话术',
+      hint: '最多添加50条（每条不超过2000字）。Cursor 会用所选模型单独判断最新用户消息是否在询问模型身份。命中时立即随机返回一条话术，未命中时直接正常回答。每次最多等待5秒，未获有效判断时优先换用其他可用 Key 重试，累计30秒仍无结果则正常回答。判断不会加入聊天上下文，每次尝试都可能产生额外用量。留空则不启用。',
+      add: '添加回答话术',
+      entry: '回答话术 {n}',
+      removeEntry: '移除回答话术 {n}'
+    },
       bps: {
         testInterrupted: 'BPS 测试流已中断，未收到完成结果。',
         riskTitle: "封号风险提示",

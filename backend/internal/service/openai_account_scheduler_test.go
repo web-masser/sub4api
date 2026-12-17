@@ -1265,6 +1265,53 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_StickyWeightedSessionIn
 	}
 }
 
+func TestOpenAIGatewayService_CursorIncludedContinuationStaysOnOwningAccount(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+
+	groupID := int64(1010601)
+	owner := Account{
+		ID: 36011, Platform: PlatformCursor, Type: AccountTypeAPIKey,
+		Status: StatusActive, Schedulable: true, Concurrency: 2,
+		GroupIDs: []int64{groupID},
+	}
+	other := Account{
+		ID: 36012, Platform: PlatformCursor, Type: AccountTypeAPIKey,
+		Status: StatusActive, Schedulable: true, Concurrency: 2,
+		GroupIDs: []int64{groupID},
+	}
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = false
+	svc := &OpenAIGatewayService{
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: []Account{owner, other}},
+		cache:              &schedulerTestGatewayCache{sessionBindings: map[string]int64{"sticky-session": other.ID}},
+		cfg:                cfg,
+		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+	}
+
+	selection, _, err := svc.SelectAccountWithSchedulerForCapability(
+		WithOpenAICursorIncludedContinuationAccount(context.Background(), owner.ID),
+		&groupID,
+		"",
+		"sticky-session",
+		"grok-4.6",
+		nil,
+		OpenAIUpstreamTransportAny,
+		"",
+		false,
+		false,
+		true,
+		PlatformCursor,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	require.NotNil(t, selection.Account)
+	require.Equal(t, owner.ID, selection.Account.ID, "a sticky session on a different account must not steal the live tool continuation")
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+}
+
 func TestOpenAIGatewayService_SelectAccountWithScheduler_AccountModelRouteOnlyUsesClaimingAccount(t *testing.T) {
 	resetOpenAIAdvancedSchedulerSettingCacheForTest()
 

@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,11 +21,13 @@ func TestResumeToolRoundContinuesTheWaitingClientRun(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	owner := sha256.Sum256([]byte("client/account"))
+	scope := cursorcloud.CreateAgentRequest{CallerAccountID: 8, CallerKeyID: 9}
+	owner := credentialOwner("original-upstream", scope)
 	profile := sha256.Sum256([]byte("allowed tools and model"))
 	prefix := "USER:\nEdit the file."
 	r := &toolRun{
-		ctx: runCtx, cancel: cancel, owner: owner, profile: profile,
+		ctx: runCtx, cancel: cancel, owner: owner, credential: cursorCredentialHash("original-upstream"),
+		callerKeyID: scope.CallerKeyID, callerAccountID: scope.CallerAccountID, profile: profile,
 		events:  make(chan turnEvent, 8),
 		allowed: map[string]bool{"read_file": true, "write_file": true},
 	}
@@ -40,11 +44,47 @@ func TestResumeToolRoundContinuesTheWaitingClientRun(t *testing.T) {
 	issuedCalls.Unlock()
 
 	req := cursorcloud.CreateAgentRequest{
-		Prompt: cursorcloud.Prompt{Text: prefix + "\n\nTOOL id=call_ci_read\ncontents\n\nTOOL id=call_ci_write\nsaved"},
+		CallerAccountID: scope.CallerAccountID,
+		CallerKeyID:     scope.CallerKeyID,
+		Prompt:          cursorcloud.Prompt{Text: prefix + "\n\nTOOL id=call_ci_read\ncontents\n\nTOOL id=call_ci_write\nsaved"},
 		ToolOutputs: map[string]string{
 			"call_ci_read":  "the file contents",
 			"call_ci_write": "saved README.md",
 		},
+	}
+	for _, keys := range [][]string{{"original-upstream", "other"}, {"other", "original-upstream"}} {
+		if key, err := ContinuationKey(req, keys); err != nil || key != "original-upstream" {
+			t.Fatalf("tool result lost its upstream key: %v", err)
+		}
+	}
+	accountID, found, err := ContinuationAccountID(scope.CallerKeyID, []string{"call_ci_read", "call_ci_write"})
+	if err != nil || !found || accountID != scope.CallerAccountID {
+		t.Fatalf("continuation account = %d, found=%v, err=%v", accountID, found, err)
+	}
+	if _, _, err := ContinuationAccountID(scope.CallerKeyID+1, []string{"call_ci_read", "call_ci_write"}); err == nil || !strings.Contains(err.Error(), "different gateway API key") {
+		t.Fatalf("foreign API key continuation error = %v", err)
+	}
+	if _, _, err := ContinuationAccountID(scope.CallerKeyID, []string{"call_ci_read"}); err == nil || !strings.Contains(err.Error(), "each pending call") {
+		t.Fatalf("partial continuation batch error = %v", err)
+	}
+	if _, _, err := ContinuationAccountID(scope.CallerKeyID, []string{"call_ci_read", "provider_call"}); err == nil || !strings.Contains(err.Error(), "mixed") {
+		t.Fatalf("mixed-provider continuation error = %v", err)
+	}
+	otherAccount := req
+	otherAccount.CallerAccountID++
+	if _, err := ContinuationKey(otherAccount, []string{"original-upstream"}); err == nil || !strings.Contains(err.Error(), "different Cursor account") {
+		t.Fatalf("account reroute diagnostic = %v", err)
+	}
+	otherClientKey := req
+	otherClientKey.CallerKeyID++
+	if _, err := ContinuationKey(otherClientKey, []string{"original-upstream"}); err == nil || !strings.Contains(err.Error(), "different gateway API key") {
+		t.Fatalf("API key diagnostic = %v", err)
+	}
+	if _, err := ContinuationKey(req, []string{"replaced-upstream"}); err == nil || !strings.Contains(err.Error(), "removed or changed") {
+		t.Fatalf("removed upstream key diagnostic = %v", err)
+	}
+	if _, err := ContinuationKey(req, []string{"other"}); !errors.Is(err, ErrInvalidToolOutput) {
+		t.Fatalf("removed upstream key should not resume on a different key: %v", err)
 	}
 	got, err := resumeToolRound(owner, profile, req)
 	if err != nil || got != r {
@@ -68,6 +108,23 @@ func TestResumeToolRoundContinuesTheWaitingClientRun(t *testing.T) {
 	}
 }
 
+func TestMissingToolCallDiagnosticsIdentifyProcessAndReplyWindow(t *testing.T) {
+	if reason := missingToolCallReason(clientCallPrefix + "legacy"); strings.Contains(reason, "was issued by a different") {
+		t.Fatalf("a legacy or rewritten ID is not evidence of a process switch: %q", reason)
+	}
+	if toolReplyTTL != 9*time.Minute || toolRunTTL != 10*time.Minute {
+		t.Fatalf("reply/run windows = %s/%s, want 9m/10m", toolReplyTTL, toolRunTTL)
+	}
+	localID := clientCallPrefix + processInstanceTag + "_missing"
+	if reason := missingToolCallReason(localID); !strings.Contains(reason, "expired or was already consumed") {
+		t.Fatalf("same-process missing call diagnostic = %q", reason)
+	}
+	foreignID := clientCallPrefix + processInstanceTag + "x_missing"
+	if reason := missingToolCallReason(foreignID); !strings.Contains(reason, "different or restarted gateway process") {
+		t.Fatalf("foreign-process missing call diagnostic = %q", reason)
+	}
+}
+
 func TestResumeToolRoundRejectsWrongOwnerAndDoesNotConsumeCall(t *testing.T) {
 	originalMap := issuedCalls.byID
 	issuedCalls.byID = make(map[string]*waitingRound)
@@ -83,7 +140,7 @@ func TestResumeToolRoundRejectsWrongOwnerAndDoesNotConsumeCall(t *testing.T) {
 	_, err := resumeToolRound(sha256.Sum256([]byte("owner B")), r.profile, cursorcloud.CreateAgentRequest{
 		ToolOutputs: map[string]string{c.wire.ID: "result"},
 	})
-	if err == nil || !errors.Is(err, ErrInvalidToolOutput) || !strings.Contains(err.Error(), "no matching pending call") {
+	if err == nil || !errors.Is(err, ErrInvalidToolOutput) || !strings.Contains(err.Error(), "removed or changed") {
 		t.Fatalf("cross-owner tool reply error=%v", err)
 	}
 	issuedCalls.Lock()
@@ -164,6 +221,110 @@ func TestResumeToolRoundAcceptsOnlyTheCompleteCallBatch(t *testing.T) {
 	issuedCalls.Lock()
 	b.removeLocked()
 	issuedCalls.Unlock()
+}
+
+func TestConcurrentToolRepliesStayWithTheirOwningRuns(t *testing.T) {
+	originalMap := issuedCalls.byID
+	issuedCalls.Lock()
+	issuedCalls.byID = make(map[string]*waitingRound)
+	issuedCalls.Unlock()
+	t.Cleanup(func() {
+		issuedCalls.Lock()
+		for _, batch := range issuedCalls.byID {
+			batch.timer.Stop()
+			if batch.run.cancel != nil {
+				batch.run.cancel()
+			}
+		}
+		issuedCalls.byID = originalMap
+		issuedCalls.Unlock()
+	})
+
+	const count = 64
+	profile := sha256.Sum256([]byte("same model and tool profile"))
+	type pending struct {
+		owner  [32]byte
+		run    *toolRun
+		call   *clientCall
+		prompt string
+		result string
+	}
+	items := make([]pending, count)
+	issuedCalls.Lock()
+	for i := range items {
+		prompt := fmt.Sprintf("USER:\nRequest %d", i)
+		callID := fmt.Sprintf("%s%d", clientCallPrefix, i)
+		run := &toolRun{
+			owner:   sha256.Sum256([]byte(fmt.Sprintf("caller-%d", i))),
+			profile: profile,
+		}
+		call := &clientCall{
+			wire:  cursorcloud.ToolCall{ID: callID, Name: "read_file"},
+			reply: make(chan string, 1),
+		}
+		batch := &waitingRound{
+			run:       run,
+			calls:     []*clientCall{call},
+			prefixLen: len(prompt),
+			prefix:    sha256.Sum256([]byte(prompt)),
+		}
+		batch.timer = time.AfterFunc(time.Minute, func() {})
+		issuedCalls.byID[callID] = batch
+		items[i] = pending{
+			owner:  run.owner,
+			run:    run,
+			call:   call,
+			prompt: prompt,
+			result: fmt.Sprintf("private-result-%d", i),
+		}
+	}
+	issuedCalls.Unlock()
+
+	start := make(chan struct{})
+	errs := make([]error, count)
+	var wg sync.WaitGroup
+	for i, item := range items {
+		wg.Add(1)
+		go func(i int, item pending) {
+			defer wg.Done()
+			<-start
+			resumed, err := resumeToolRound(item.owner, profile, cursorcloud.CreateAgentRequest{
+				Prompt: cursorcloud.Prompt{Text: item.prompt + "\n\nTOOL id=" + item.call.wire.ID + "\ncompleted"},
+				ToolOutputs: map[string]string{
+					item.call.wire.ID: item.result,
+				},
+			})
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			if resumed != item.run {
+				errs[i] = fmt.Errorf("resumed run %p, want %p", resumed, item.run)
+				return
+			}
+			select {
+			case got := <-item.call.reply:
+				if got != item.result {
+					errs[i] = fmt.Errorf("received another caller's result %q, want %q", got, item.result)
+				}
+			case <-time.After(time.Second):
+				errs[i] = errors.New("tool reply was not delivered")
+			}
+		}(i, item)
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("caller %d: %v", i, err)
+		}
+	}
+	issuedCalls.Lock()
+	remaining := len(issuedCalls.byID)
+	issuedCalls.Unlock()
+	if remaining != 0 {
+		t.Fatalf("%d completed calls remained registered", remaining)
+	}
 }
 
 func TestModelCallUsageNormalizesIncludedCounters(t *testing.T) {

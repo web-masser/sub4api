@@ -406,6 +406,8 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
 		accounts.PUT("/opencode-go-usage/settings", h.Admin.Account.UpdateOpenCodeGoUsageSettings)
 		accounts.GET("/:id", h.Admin.Account.GetByID)
+		accounts.GET("/:id/cursor-edit-keys", gin.HandlerFunc(stepUpAuth), h.Admin.Account.GetCursorEditKeys)
+		accounts.GET("/cursor-key-status", h.Admin.Account.GetCursorKeyStatuses)
 		accounts.GET("/codex-ticket-cadence", h.Admin.Account.GetCodexTicketCadence)
 		accounts.PUT("/codex-ticket-cadence", ticketHistoryReadOnly)
 		accounts.GET("/codex-ticket-proxy-source", h.Admin.Account.GetCodexTicketProxySource)

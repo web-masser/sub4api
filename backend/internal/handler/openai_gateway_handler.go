@@ -21,6 +21,8 @@ import (
 	"github.com/MACOS-DO/sub4api/internal/config"
 	"github.com/MACOS-DO/sub4api/internal/domain"
 	"github.com/MACOS-DO/sub4api/internal/pkg/ctxkey"
+	"github.com/MACOS-DO/sub4api/internal/pkg/cursorcloud"
+	"github.com/MACOS-DO/sub4api/internal/pkg/cursorincluded"
 	pkghttputil "github.com/MACOS-DO/sub4api/internal/pkg/httputil"
 	"github.com/MACOS-DO/sub4api/internal/pkg/ip"
 	"github.com/MACOS-DO/sub4api/internal/pkg/logger"
@@ -641,6 +643,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// Get subscription info (may be nil)
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
+	if requestPlatform == service.PlatformCursor && !h.pinCursorContinuation(c, apiKey, body, true, reqLog) {
+		return
+	}
 	if requestPlatform == service.PlatformOpenAIBPS {
 		if err := h.gatewayService.PrepareOpenAIBPSRouting(c, sessionHashBody); err != nil {
 			service.WriteOpenAIBPSError(c, err)
@@ -1879,6 +1884,37 @@ func parseOpenAIResponsesIngressFields(body []byte) openAIResponsesIngressFields
 		return seen != seenAll
 	})
 	return fields
+}
+
+func (h *OpenAIGatewayHandler) pinCursorContinuation(c *gin.Context, apiKey *service.APIKey, body []byte, responses bool, reqLog *zap.Logger) bool {
+	ids, err := cursorcloud.PendingToolOutputCallIDs(body, responses)
+	if err != nil {
+		reqLog.Warn("cursor.included_tool_continuation_parse_failed", zap.Error(err))
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Cursor tool continuation must include valid complete input history")
+		return false
+	}
+	if len(ids) == 0 {
+		return true
+	}
+	accountID, found, err := h.gatewayService.CursorContinuationForKey(c.Request.Context(), apiKey, ids)
+	if err != nil {
+		service.RecordCursorBatchRejection(c, ids, err)
+		reqLog.Warn("cursor.included_tool_continuation_rejected", zap.String("batch_ref", cursorincluded.BatchRef(ids)), zap.Error(err))
+		if errors.Is(err, cursorincluded.ErrRoundClaimed) {
+			c.Header("X-Should-Retry", "false")
+		}
+		if errors.Is(err, cursorincluded.ErrRoundStore) {
+			h.errorResponse(c, http.StatusServiceUnavailable, "upstream_error", err.Error())
+		} else {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		}
+		return false
+	}
+	if found {
+		c.Request = c.Request.WithContext(service.WithOpenAICursorIncludedContinuationAccount(c.Request.Context(), accountID))
+		reqLog.Debug("cursor.included_tool_continuation_pinned", zap.Int64("account_id", accountID))
+	}
+	return true
 }
 
 func (h *OpenAIGatewayHandler) validateFunctionCallOutputRequest(c *gin.Context, body []byte, reqLog *zap.Logger) bool {

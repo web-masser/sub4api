@@ -9,6 +9,7 @@ const {
   listAccounts,
   listWithEtag,
   getById,
+  getCursorKeyStatuses,
   getBatchTodayStats,
   getBatchUsage,
   getUpstreamBillingProbeSettings,
@@ -23,6 +24,7 @@ const {
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
   getById: vi.fn(),
+  getCursorKeyStatuses: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getBatchUsage: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn(),
@@ -41,6 +43,7 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       list: listAccounts,
       getById,
+      getCursorKeyStatuses,
       listWithEtag,
       getBatchTodayStats,
       getBatchUsage,
@@ -77,6 +80,7 @@ const DataTableStub = defineComponent({
     <div>
       <template v-if="!loading"><div v-for="row in data" :key="row.id" :data-account-name="row.name">
         <slot name="cell-name" :row="row" :value="row.name" />
+        <slot name="cell-capacity" :row="row" />
         <slot name="cell-groups" :row="row" />
         <slot name="cell-usage" :row="row" />
         <slot name="cell-actions" :row="row" />
@@ -174,6 +178,7 @@ describe('admin AccountsView lite account list', () => {
     listAccounts.mockReset().mockResolvedValue({ items: [listRow], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'compact-etag', data: null })
     getById.mockReset().mockResolvedValue(fullAccount)
+    getCursorKeyStatuses.mockReset()
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getBatchUsage.mockReset().mockResolvedValue({ usage: { '42': { five_hour: { utilization: 21 }, seven_day: { utilization: 31 } } }, errors: {} })
     getUpstreamBillingProbeSettings.mockReset().mockResolvedValue({ enabled: true })
@@ -187,6 +192,48 @@ describe('admin AccountsView lite account list', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('shows masked Cursor rows, polls only these keys, and cancels the outstanding request on unmount', async () => {
+    vi.useFakeTimers()
+    const first = {
+      masked_key: '••••1234', state: 'ready', requests_last_minute: 8, requests_per_minute: 100,
+      active_concurrency: 1, max_concurrency: 3, remaining_quota: null
+    }
+    const second = { ...first, masked_key: '••••5678', state: 'disabled', remaining_quota: 0, active_concurrency: 0 }
+    const cursor = { ...listRow, id: 24, platform: 'cursor', type: 'apikey', name: 'cursor', cursor_keys: [first, second] }
+    const copy = { ...cursor, id: 25, name: 'copied cursor', cursor_keys: [first, second].map(s => ({ ...s, requests_last_minute: 0, active_concurrency: 0 })) }
+    listAccounts.mockResolvedValue({ items: [listRow, cursor, copy], total: 3, page: 1, page_size: 20, pages: 1 })
+    getCursorKeyStatuses.mockResolvedValueOnce({
+      24: [{ ...first, state: 'cooling', requests_last_minute: 100, cooldown_until: '2027-01-01T00:00:05Z' }, second],
+      25: [{ ...copy.cursor_keys[0], state: 'cooling', key_totals: { requests_last_minute: 100, active_concurrency: 1 } }, copy.cursor_keys[1]]
+    }).mockImplementationOnce(() => new Promise(() => {}))
+    const wrapper = mountView()
+    await flushPromises()
+    const table = wrapper.get('[data-account-name="cursor"] table')
+    expect(table.text()).toContain('••••1234')
+    expect(table.text()).toContain('••••5678')
+    expect(table.text()).toContain('8/100')
+    expect(table.text()).toContain('1/3')
+    expect(table.get('tbody tr:first-child td:nth-child(4)').text()).toContain('cursorKeys.unknown')
+    expect(table.get('tbody tr:last-child td:nth-child(4)').text()).toBe('0')
+    expect(table.text()).toContain('cursorKeys.disabled')
+    expect(wrapper.find('[data-account-name="compact row"] table').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(getCursorKeyStatuses).toHaveBeenCalledWith([24, 25], expect.any(AbortSignal))
+    expect(table.text()).toContain('100/100')
+    expect(table.text()).toContain('cursorKeys.cooling')
+    expect(table.get('time').attributes('datetime')).toBe('2027-01-01T00:00:05Z')
+    const otherKey = wrapper.get('[data-account-name="copied cursor"] tbody tr:first-child')
+    expect(otherKey.get('td:nth-child(2)').text()).toBe('0/100')
+    expect(otherKey.get('td:nth-child(3)').text()).toBe('0/3')
+    expect(otherKey.get('td:last-child').attributes('title')).toContain('sharedUsage')
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(getCursorKeyStatuses).toHaveBeenCalledTimes(2)
+    expect(getById).not.toHaveBeenCalled()
+    const pending = getCursorKeyStatuses.mock.calls[1][1]
+    wrapper.unmount()
+    expect(pending.aborted).toBe(true)
   })
 
   it('loads proxies with account counts and passes them to create and edit modals', async () => {

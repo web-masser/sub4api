@@ -226,7 +226,11 @@ func NewAccountService(accountRepo AccountRepository, groupRepo GroupRepository)
 
 // Create 创建账号
 func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (*Account, error) {
-	if err := validateCursorAccount(req.Platform, req.Type, req.Credentials); err != nil {
+	if err := prepareCursorCredentials(req.Platform, req.Type, req.Credentials); err != nil {
+		return nil, err
+	}
+	extra, err := normalizeCursorIdentityRepliesExtra(req.Platform, req.Extra)
+	if err != nil {
 		return nil, err
 	}
 	if req.Platform == PlatformTypeSafe && req.Type != AccountTypeAPIKey {
@@ -239,8 +243,8 @@ func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (
 		}
 	}
 
-	extra := normalizeCodexTicketParticipationForCreate(req.Platform, req.Type,
-		prepareCodexFingerprintExtraForCreate(req.Platform, req.Type, req.Extra))
+	extra = normalizeCodexTicketParticipationForCreate(req.Platform, req.Type,
+		prepareCodexFingerprintExtraForCreate(req.Platform, req.Type, extra))
 	// 创建账号
 	account := &Account{
 		Name:        req.Name,
@@ -340,9 +344,16 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 	}
 
 	if req.Credentials != nil {
-		account.Credentials = SanitizeStoredCredentials(account.Platform, *req.Credentials)
+		credentials := *req.Credentials
+		if account.Platform == PlatformCursor {
+			credentials, err = mergeCursorCredentials(account.Credentials, credentials)
+			if err != nil {
+				return nil, err
+			}
+		}
+		account.Credentials = SanitizeStoredCredentials(account.Platform, credentials)
 	}
-	if err := validateCursorAccount(account.Platform, account.Type, account.Credentials); err != nil {
+	if err := prepareCursorCredentials(account.Platform, account.Type, account.Credentials); err != nil {
 		return nil, err
 	}
 
@@ -350,6 +361,10 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 		extra := make(map[string]any, len(*req.Extra))
 		for key, value := range *req.Extra {
 			extra[key] = value
+		}
+		extra, err = normalizeCursorIdentityRepliesExtra(account.Platform, extra)
+		if err != nil {
+			return nil, err
 		}
 		delete(extra, OllamaCloudUsageSessionExtraKey)
 		delete(extra, OllamaCloudUsageAutoRefreshExtraKey)

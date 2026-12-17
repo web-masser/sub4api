@@ -56,6 +56,11 @@ func stripNulls(v any) {
 				delete(item, key)
 				continue
 			}
+			// An object-form function argument is payload, not an optional
+			// envelope. Removing null members changes the echoed operation.
+			if key == "arguments" || (key == "input" && item["type"] == "function_call") {
+				continue
+			}
 			stripNulls(child)
 		}
 	case []any:
@@ -67,6 +72,7 @@ func stripNulls(v any) {
 
 func coerceOptionalRoot(root map[string]any) {
 	coerceBool(root, "stream")
+	coerceBool(root, "parallel_tool_calls")
 	coerceBool(root, "store")
 	coerceN(root)
 	coerceStringField(root, "user")

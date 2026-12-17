@@ -1342,6 +1342,12 @@ func responsesToolChoiceToChatToolChoice(raw json.RawMessage, declared map[strin
 	return out
 }
 
+// CustomToolCallInput returns the exact freeform input echoed by a Responses
+// client, including the fallback when the model provided a different schema.
+func CustomToolCallInput(arguments string) string {
+	return extractCustomToolCallInput(arguments)
+}
+
 // extractCustomToolCallInput 从降级 function 调用的 arguments 中还原 custom 工具的
 // 自由文本输入：优先取 {"input": "..."} 的 input 字段；模型未按 schema 输出时原样
 // 回传，交由客户端校验、模型重试。

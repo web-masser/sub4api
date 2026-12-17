@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -69,6 +70,7 @@ type CreateAgentRequest struct {
 	Model             *ModelSelection          `json:"model,omitempty"`
 	Tools             []ClientTool             `json:"-"`
 	ToolChoice        string                   `json:"-"`
+	ParallelToolCalls bool                     `json:"-"`
 	DisableLocalTools bool                     `json:"-"`
 	CustomNames       map[string]bool          `json:"-"`
 	FunctionNames     map[string]bool          `json:"-"`
@@ -76,9 +78,17 @@ type CreateAgentRequest struct {
 	ToolKinds         map[string]string        `json:"-"`
 	// Only terminal tool replies from the caller, never native agent IDs or
 	// server-side instructions. These fields do not go to the cloud API.
-	ToolOutputs     map[string]string `json:"-"`
-	CallerKeyID     int64             `json:"-"`
-	CallerAccountID int64             `json:"-"`
+	ToolOutputs map[string]string `json:"-"`
+	// ToolOutputCalls are the structured assistant calls for the current
+	// output batch. Never infer them from text inside a user message.
+	ToolOutputCalls []ToolCall `json:"-"`
+	ToolHistoryEnd  int        `json:"-"` // byte boundary before the last structured assistant invocation
+	HasUserHistory  bool       `json:"-"` // a real user turn, not text mimicking one in a tool result
+	LastUserDigest  [32]byte   `json:"-"` // rendered last user turn, independent of editor instructions
+	Responses       bool       `json:"-"` // output format for client tool calls
+	CallerKeyID     int64      `json:"-"`
+	CallerUserID    int64      `json:"-"` // authenticated Sub user, never request metadata
+	CallerAccountID int64      `json:"-"`
 }
 type Run struct {
 	ID        string     `json:"id"`
@@ -170,6 +180,9 @@ type DoFunc func(*http.Request) (*http.Response, error)
 type Client struct {
 	do  DoFunc
 	key string
+	// OnHTTPError observes HTTP errors (including cancel/usage reads) and
+	// structured quota/limit errors inside successful stream responses.
+	OnHTTPError func(*HTTPError)
 }
 
 // ValidAPIKeyFormat checks only the Basic Auth username shape. CheckKey verifies it remotely.
@@ -189,12 +202,47 @@ func NewClient(do DoFunc, key string) (*Client, error) {
 
 // HTTPError intentionally contains no upstream body, URL query, or credentials.
 type HTTPError struct {
-	Status int
-	Code   string
+	Status           int
+	Code             string
+	RetryAfter       time.Duration
+	OnDemandRequired bool
+	depletedBalance  bool
+	// Diagnostic labels never participate in billing, cooling or key selection.
+	diagnosticCode string
+	diagnosticHint string
+}
+
+func (e *HTTPError) Exhausted() bool {
+	switch e.Code {
+	case "insufficient_quota", "quota_exhausted", "spending_limit_exceeded", "insufficient_credits", "credits_exhausted":
+		return true
+	case "usage_limit_exceeded":
+		return e.depletedBalance && !e.OnDemandRequired
+	}
+	return false
+}
+
+func (e *HTTPError) RateLimited() bool {
+	return !e.Exhausted() && !e.OnDemandRequired && (e.Status == http.StatusTooManyRequests ||
+		e.Code == "rate_limit_exceeded" || e.Code == "resource_exhausted" || e.Code == "usage_limit_exceeded")
+}
+
+func RetryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if t, err := http.ParseTime(value); err == nil && t.After(now) {
+		return t.Sub(now)
+	}
+	return 0
 }
 
 func (e *HTTPError) Error() string {
-	if e.Code == "usage_limit_exceeded" {
+	if e.Status == http.StatusOK && e.Code != "" {
+		return fmt.Sprintf("Cursor stream returned an error (%s)", e.Code)
+	}
+	if e.OnDemandRequired {
 		return fmt.Sprintf("Cursor Cloud API returned HTTP %d (usage_limit_exceeded). On-demand usage must be enabled before a background agent can start.", e.Status)
 	}
 	if e.Code != "" {
@@ -203,28 +251,80 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("Cursor Cloud API returned HTTP %d", e.Status)
 }
 
-// cursorPublicErrorCode keeps a short upstream code when it is on the fixed
-// list. The rest of the response, including any message or URL, is discarded.
-func cursorPublicErrorCode(body io.Reader) string {
+// ProviderError classifies both Cloud API and Included SDK errors. Only retain
+// allowlisted codes, never provider messages, API keys, or billing URLs.
+func ProviderError(status int, code, message string) *HTTPError {
+	e := &HTTPError{Status: status}
+	e.diagnosticCode, e.diagnosticHint = includedProviderLabels(code, message)
+	switch code {
+	case "usage_limit_exceeded":
+		e.Code = code
+		// This code is also used for missing on-demand billing and temporary
+		// limits. Neither an ambiguous code nor a bare 429 proves zero credit.
+		msg := strings.ToLower(message)
+		e.OnDemandRequired = (strings.Contains(msg, "on-demand") || strings.Contains(msg, "on demand")) &&
+			(strings.Contains(msg, "enabl") || strings.Contains(msg, "required") || strings.Contains(msg, "disabled"))
+		e.depletedBalance = strings.Contains(msg, "out of credits") || strings.Contains(msg, "insufficient credits") ||
+			strings.Contains(msg, "quota exhausted") || strings.Contains(msg, "spending limit reached")
+	case "rate_limit_exceeded", "resource_exhausted", "insufficient_quota", "quota_exhausted",
+		"insufficient_credits", "credits_exhausted", "spending_limit_exceeded",
+		"invalid_model", "model_not_found", "unauthorized", "invalid_api_key":
+		e.Code = code
+	}
+	if !e.OnDemandRequired && outOfUsageNotice(message) {
+		// The Included SDK can send this billing notice with no machine code,
+		// with a generic Connect error, or in an HTTP 502. Redact the free text.
+		e.Code = "insufficient_quota"
+	}
+	return e
+}
+
+// Match the provider's explicit declaration, not a suggestion to raise limits,
+// a temporary rate limit, or a mention of usage in arbitrary text.
+func outOfUsageNotice(message string) bool {
+	msg := strings.ToLower(strings.Join(strings.Fields(message), " "))
+	msg = strings.ReplaceAll(msg, "’", "'")
+	msg = strings.TrimLeft(strings.TrimPrefix(msg, "increase limits for faster responses"), " :-")
+	for _, sentence := range []string{"you're out of usage", "you are out of usage"} {
+		if rest, ok := strings.CutPrefix(msg, sentence); ok {
+			return rest == "" || rest == "." || strings.HasPrefix(rest, ". ")
+		}
+	}
+	return false
+}
+
+func cursorPublicError(status int, body io.Reader) *HTTPError {
 	b, err := io.ReadAll(io.LimitReader(body, 4096))
 	if err != nil || len(b) == 0 {
-		return ""
+		return &HTTPError{Status: status}
 	}
+	return DecodeProviderError(status, b)
+}
+
+// DecodeProviderError reads failure envelopes used by the Cloud API and the
+// Included bridge. Call only for a failed HTTP request or explicit error event.
+func DecodeProviderError(status int, b []byte) *HTTPError {
+	type fields struct{ Code, Message string }
 	var payload struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
+		fields
+		Error    *fields
+		Response struct{ Error *fields }
 	}
 	if json.Unmarshal(b, &payload) != nil {
-		return ""
+		return ProviderError(status, "", string(b))
 	}
-	switch payload.Error.Code {
-	case "usage_limit_exceeded", "rate_limit_exceeded", "insufficient_quota",
-		"invalid_model", "model_not_found", "unauthorized", "invalid_api_key":
-		return payload.Error.Code
-	default:
-		return ""
+	f := payload.fields
+	for _, nested := range []*fields{payload.Error, payload.Response.Error} {
+		if nested != nil {
+			if nested.Code != "" {
+				f.Code = nested.Code
+			}
+			if nested.Message != "" {
+				f.Message = nested.Message
+			}
+		}
 	}
+	return ProviderError(status, f.Code, f.Message)
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body io.Reader, accept, lastID string) (*http.Response, error) {
@@ -254,9 +354,13 @@ func (c *Client) request(ctx context.Context, method, path string, body io.Reade
 		return nil, errors.New("invalid Cursor HTTP response")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		code := cursorPublicErrorCode(resp.Body)
+		e := cursorPublicError(resp.StatusCode, resp.Body)
 		resp.Body.Close()
-		return nil, &HTTPError{Status: resp.StatusCode, Code: code}
+		e.RetryAfter = RetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		if c.OnHTTPError != nil {
+			c.OnHTTPError(e)
+		}
+		return nil, e
 	}
 	return resp, nil
 }

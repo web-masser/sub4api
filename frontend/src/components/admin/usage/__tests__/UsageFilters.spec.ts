@@ -41,6 +41,7 @@ const messages: Record<string, string> = {
   'common.reset': 'Reset',
   'admin.usage.cleanup.button': 'Cleanup',
   'usage.exportExcel': 'Export',
+  'usage.exporting': 'Exporting',
 }
 
 // Mock vue-i18n
@@ -107,6 +108,30 @@ function mountFilters(filters = defaultFilters()) {
     },
   })
 }
+
+describe('UsageFilters — error export action', () => {
+  it('shows a disabled-aware export button for the errors tab', async () => {
+    const wrapper = mount(UsageFilters, {
+      props: {
+        modelValue: defaultFilters(),
+        exporting: false,
+        startDate: '2026-05-01',
+        endDate: '2026-05-28',
+        mode: 'errors',
+        showActions: true,
+        modelOptions: [],
+      },
+      global: { stubs: { Select: true, Teleport: true } },
+    })
+    const exportButton = wrapper.findAll('button').find((button) => button.text() === 'Export')
+    expect(exportButton).toBeDefined()
+    await exportButton!.trigger('click')
+    expect(wrapper.emitted('export')).toHaveLength(1)
+
+    await wrapper.setProps({ exporting: true })
+    expect(wrapper.findAll('button').find((button) => button.text() === 'Exporting')?.attributes('disabled')).toBeDefined()
+  })
+})
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void

@@ -836,6 +836,11 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await wrapper.get('form#create-account-form input[type="password"]').setValue('cursor-key')
 
     expect(wrapper.find('[data-testid="upstream-billing-auto-probe"]').exists()).toBe(false)
+    const keys = wrapper.getComponent({ name: 'CursorKeysField' })
+    await keys.findAll('button').find(b => b.text() === 'admin.accounts.cursorKeys.add')!.trigger('click')
+    await keys.findAll('input[type="password"]')[1].setValue('cursor-second')
+    await keys.findAll('input[type="number"]')[2].setValue(20)
+    await keys.findAll('input[type="number"]')[3].setValue(1)
     await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
     await flushPromises()
     expect(syncCursorPreview).toHaveBeenCalledWith(expect.objectContaining({
@@ -860,11 +865,55 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(payload?.type).toBe('apikey')
     expect(payload?.credentials).toMatchObject({
       api_key: 'cursor-key',
+      cursor_api_keys: [
+        { key: 'cursor-key', requests_per_minute: 100, max_concurrency: 3 },
+        { key: 'cursor-second', requests_per_minute: 20, max_concurrency: 1 }
+      ],
       base_url: 'https://api.cursor.com',
       model_mapping: { 'composer-latest': 'composer-latest' }
     })
     expect(payload?.upstream_billing_probe_enabled).toBe(false)
     expect(probeUpstreamBillingMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a duplicate Cursor key and discards the removed row', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'Cursor Cloud Agents')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('cursor')
+    const keys = wrapper.getComponent({ name: 'CursorKeysField' })
+    await keys.get('input[type="password"]').setValue('cursor-key')
+    await keys.findAll('button').find(b => b.text() === 'admin.accounts.cursorKeys.add')!.trigger('click')
+    await keys.findAll('input[type="password"]')[1].setValue(' cursor-key ')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).not.toHaveBeenCalled()
+    await keys.findAll('button').filter(b => b.text() === 'common.remove')[1].trigger('click')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0][0].credentials.cursor_api_keys).toEqual([
+      { key: 'cursor-key', requests_per_minute: 100, max_concurrency: 3 }
+    ])
+    wrapper.unmount()
+  })
+
+  it('saves multiple Cursor identity replies', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'Cursor Cloud Agents')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('cursor')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('cursor-key')
+
+    const field = wrapper.getComponent({ name: 'CursorIdentityRepliesField' })
+    await field.findAll('button').at(-1)!.trigger('click')
+    await field.get('textarea').setValue('我是示例模型。')
+    await field.findAll('button').at(-1)!.trigger('click')
+    await field.findAll('textarea')[1].setValue('我是另一个模型。')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra?.cursor_identity_replies).toEqual([
+      '我是示例模型。',
+      '我是另一个模型。'
+    ])
   })
 
   it('does not carry an unsaved API key across the Cursor provider boundary', async () => {

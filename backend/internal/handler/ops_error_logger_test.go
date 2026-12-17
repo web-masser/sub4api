@@ -565,6 +565,44 @@ func TestOpsErrorLoggerMiddleware_StreamFailureUsesTerminalErrorOverAttemptConte
 	require.Equal(t, "input exceeds the context window", *job.entry.UpstreamErrorMessage)
 }
 
+func TestOpsErrorLoggerMiddleware_CursorIncludedPreservesSDKAttempt(t *testing.T) {
+	setupOpsErrorLogTestQueue(t, 3)
+	gin.SetMode(gin.TestMode)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	for _, tc := range []struct{ intended, bridge int }{{502, 0}, {429, 0}, {502, 503}} {
+		router := gin.New()
+		router.Use(OpsErrorLoggerMiddleware(ops))
+		router.POST("/v1/responses", func(c *gin.Context) {
+			c.Set("api_key", &service.APIKey{Group: &service.Group{Platform: service.PlatformCursor}})
+			service.SetActualOpenAIUpstreamEndpoint(c, "cursor-sdk:included")
+			c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{
+				Kind: "cursor_included", Platform: service.PlatformCursor, UpstreamStatusCode: tc.bridge,
+				Message: "Cursor Included · 上游 Key #2", Detail: `{"cursor_slot":2,"source":"sdk_result"}`,
+			}})
+			service.MarkOpsStreamFailure(c, "upstream_error", "upstream_error", "client message", tc.intended)
+			c.Header("Content-Type", "text/event-stream")
+			_, _ = c.Writer.WriteString("event: response.failed\ndata: " + `{"type":"response.failed","response":{"status":"failed","error":{"code":"upstream_error","message":"client message"}}}` + "\n\n")
+		})
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
+		// This test drains the channel directly, without the worker that
+		// releases the queue budget and decrements its separate counter.
+		require.Len(t, opsErrorLogQueue, 1)
+		entry := (<-opsErrorLogQueue).entry
+		require.Equal(t, tc.intended, entry.StatusCode)
+		require.Equal(t, "cursor-sdk:included", entry.UpstreamEndpoint)
+		require.NotNil(t, entry.UpstreamErrorMessage)
+		require.Contains(t, *entry.UpstreamErrorMessage, "上游 Key #2")
+		require.NotNil(t, entry.UpstreamErrorDetail)
+		require.Contains(t, *entry.UpstreamErrorDetail, "sdk_result")
+		if tc.bridge == 0 {
+			require.Nil(t, entry.UpstreamStatusCode)
+		} else {
+			require.NotNil(t, entry.UpstreamStatusCode)
+			require.Equal(t, tc.bridge, *entry.UpstreamStatusCode)
+		}
+	}
+}
+
 func TestOpsErrorLoggerMiddleware_PrefersContextRequestID(t *testing.T) {
 	setupOpsErrorLogTestQueue(t, 2)
 	gin.SetMode(gin.TestMode)

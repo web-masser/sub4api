@@ -10,6 +10,37 @@ export default {
         success: '401 auto-auth count set to {count}',
         failed: 'Failed to set 401 auto-auth count'
       },
+    cursorKeys: {
+      title: 'Cursor API keys',
+      hint: 'Requests use a random available key. Reaching the rolling 60-second gateway limit starts a cooldown. The account concurrency cap still applies. Connection tests and model sync use the first key.',
+      rpm: 'Requests/min',
+      concurrency: 'Max in flight',
+      add: 'Add key',
+      hide: 'Hide keys',
+      reveal: 'Show all keys',
+      invalid: 'Enter 1–64 unique valid keys. Use whole numbers for requests/min (1–10000) and max in flight (1–1000).',
+      loadFailed: 'Could not read Cursor keys. Verify your identity or try again.',
+      window: 'Account · last 60s',
+      active: 'Account · in flight',
+      sharedUsage: 'Gateway total for this key: {requests} requests in the last 60s, {active} in flight. Row counts are for this account; limits and quota apply to the actual key.',
+      balance: 'Quota left',
+      balanceHint: 'Cursor did not report the remaining quota for this key. Zero means confirmed exhaustion.',
+      unknown: 'Unknown',
+      state: 'Status',
+      ready: 'Ready',
+      busy: 'At capacity',
+      cooling: 'Cooling until',
+      disabled: 'Quota exhausted · disabled',
+      unavailable: 'Key status unavailable',
+      stale: 'Refresh failed. Showing last known status.'
+    },
+    cursorIdentityReplies: {
+      label: 'Model identity replies',
+      hint: 'Add up to 50 replies (2,000 characters each). The selected model checks the latest message for questions about its identity. A valid result immediately triggers a random reply for a match or normal chat otherwise. Each attempt takes up to 5 seconds. Retries use another key when available. After 30 seconds without a result, chat continues normally. Each check stays out of the chat context and may incur extra usage. Leave empty to disable.',
+      add: 'Add identity reply',
+      entry: 'Identity reply {n}',
+      removeEntry: 'Remove identity reply {n}'
+    },
       bps: {
         testInterrupted: 'The BPS test stream ended without a completion result.',
         riskTitle: "Account suspension risk",

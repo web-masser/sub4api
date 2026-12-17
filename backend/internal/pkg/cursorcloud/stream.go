@@ -120,8 +120,19 @@ func (c *Client) Wait(ctx context.Context, r Run, pulse func() error) (Run, erro
 						protocolErr = errors.New("invalid Cursor terminal status")
 					}
 					return end
-				case "done", "error":
-					return end // read durable state; neither proves success
+				case "error", "response.failed":
+					// Run streams can carry a structured provider error after the
+					// HTTP 200. Never classify assistant text or a tool result.
+					feedback := DecodeProviderError(http.StatusOK, e.data)
+					if feedback.Exhausted() || feedback.RateLimited() || feedback.OnDemandRequired {
+						if c.OnHTTPError != nil {
+							c.OnHTTPError(feedback)
+						}
+						protocolErr = feedback
+					}
+					return end
+				case "done":
+					return end // without a result, consult durable state
 				}
 				if pulse != nil {
 					if protocolErr = pulse(); protocolErr != nil {

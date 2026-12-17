@@ -299,6 +299,11 @@
           </template>
           <template #cell-capacity="{ row }">
             <AccountCapacityCell :account="row" />
+            <CursorKeyStatusTable
+              v-if="row.platform === 'cursor' && row.type === 'apikey'"
+              :rows="cursorKeyStatuses[row.id] ?? row.cursor_keys"
+              :stale="cursorKeyStatusesStale"
+            />
           </template>
           <template #cell-status="{ row }">
             <div class="flex items-center gap-1.5">
@@ -623,6 +628,8 @@ import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
+import CursorKeyStatusTable from '@/components/account/CursorKeyStatusTable.vue'
+import { useCursorKeyStatuses } from '@/composables/useCursorKeyStatuses'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import AccountPriorityCell from '@/components/account/AccountPriorityCell.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
@@ -1316,6 +1323,13 @@ const selectPage = () => {
   selectCurrentPage()
 }
 
+const { live: cursorKeyStatuses, stale: cursorKeyStatusesStale } = useCursorKeyStatuses(() => {
+  if (hiddenColumns.has('capacity')) return []
+  const table = dataTableRef.value
+  if (!table?.shouldVirtualize) return accounts.value
+  return table.virtualizer.getVirtualItems().map(item => table.sortedData[item.index]).filter(Boolean)
+})
+
 const swipeVirtualContext: SwipeSelectVirtualContext = {
   getVirtualizer: () => dataTableRef.value?.virtualizer ?? null,
   getSortedData: () => dataTableRef.value?.sortedData ?? accounts.value,
@@ -1601,7 +1615,7 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
 }
 
 const syncAccountRefs = (nextAccount: Account) => {
-  if (edAcc.value?.id === nextAccount.id) edAcc.value = nextAccount
+  if (edAcc.value?.id === nextAccount.id && nextAccount.platform !== 'cursor') edAcc.value = nextAccount
   if (reAuthAcc.value?.id === nextAccount.id) reAuthAcc.value = nextAccount
   if (autoReAuthAcc.value?.id === nextAccount.id) autoReAuthAcc.value = nextAccount
   if (reauthorizeLogAcc.value?.id === nextAccount.id) reauthorizeLogAcc.value = nextAccount

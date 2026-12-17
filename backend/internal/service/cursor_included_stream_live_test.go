@@ -26,7 +26,7 @@ func TestCursorIncludedStreamsThinkingAndText(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	account := &Account{Platform: PlatformCursor, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": key}}
-	gateway := &OpenAIGatewayService{httpUpstream: rejectCloudAgents{}}
+	gateway := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: rejectCloudAgents{}}
 	prompt := "Think briefly about 20+22. Then reply with the equation and the result, including 42."
 	t.Run("responses", func(t *testing.T) {
 		body := []byte(fmt.Sprintf(`{"model":"grok-4.7","stream":true,"input":%q}`, prompt))

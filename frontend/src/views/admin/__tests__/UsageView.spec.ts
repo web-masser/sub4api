@@ -721,6 +721,72 @@ describe('admin UsageView errors tab filter forwarding', () => {
       group_id: 3,
     }))
   })
+
+  it('exports every error page with the current filters and complete messages', async () => {
+    listErrorLogs.mockImplementation(async ({ page }) => {
+      const items = page === 1
+        ? Array.from({ length: 500 }, (_, index) => ({
+          id: index + 1, created_at: '2026-08-04T00:00:00Z', phase: 'upstream',
+          error_owner: 'provider', error_source: 'upstream_http', severity: 'error',
+          status_code: 503, model: 'gpt-5.4', requested_model: 'gpt-5.4',
+          upstream_model: 'provider-model', message: 'full upstream message ' + index,
+          request_id: 'req-' + index, client_request_id: 'client-' + index,
+          user_email: 'user@test.com', user_id: 7, api_key_name: 'test-key',
+        }))
+        : [{
+          id: 501, created_at: '2026-08-04T00:00:00Z', phase: 'upstream',
+          error_owner: 'provider', error_source: 'upstream_http', severity: 'error',
+          status_code: 503, model: 'gpt-5.4', requested_model: 'gpt-5.4',
+          upstream_model: 'provider-model', message: 'full untruncated message ' + 'detail '.repeat(100),
+          request_id: 'req-501', client_request_id: 'client-501',
+        }]
+      return { items, total: 501, page, page_size: 500, pages: 2 }
+    })
+    const wrapper = mount(UsageView, {
+      global: { stubs: {
+        AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+        UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+        UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
+        DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+        ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
+        UserTokenRanking: true, OpsErrorLogTable: true, OpsErrorDetailModal: true,
+      } },
+    })
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    await flushPromises()
+    listErrorLogs.mockClear()
+
+    const vm = wrapper.vm as any
+    Object.assign(vm.filters, {
+      start_date: '2026-08-03', end_date: '2026-08-04', user_id: 7, api_key_id: 8,
+      account_id: 9, group_id: 10, model: 'gpt-5.4', error_phase: 'upstream',
+      error_category: 'upstream', status_code: 503,
+    })
+    vm.errSortBy = 'status_code'
+    vm.errSortOrder = 'asc'
+    await wrapper.findComponent(UsageFiltersStub).vm.$emit('export')
+    await vi.waitFor(() => expect(saveAs).toHaveBeenCalledTimes(1))
+
+    const expectedFilters = {
+      view: 'all',
+      start_time: new Date('2026-08-03T00:00:00').toISOString(),
+      end_time: new Date('2026-08-04T23:59:59.999').toISOString(),
+      user_id: 7, api_key_id: 8, account_id: 9, group_id: 10, model: 'gpt-5.4',
+      phase: 'upstream', category: 'upstream', status_codes: '503',
+      sort_by: 'status_code', sort_order: 'asc',
+    }
+    expect(listErrorLogs.mock.calls.map(([params]) => params)).toEqual([
+      { ...expectedFilters, page: 1, page_size: 500 },
+      { ...expectedFilters, page: 2, page_size: 500 },
+    ])
+    expect(sheetAddAoa.mock.calls.reduce((count, [, rows]) => count + rows.length, 0)).toBe(501)
+    const headers = aoaToSheet.mock.calls.at(-1)![0][0]
+    const finalRow = sheetAddAoa.mock.calls.at(-1)![1][0]
+    expect(finalRow[headers.indexOf('admin.ops.errorLog.message')]).toBe('full untruncated message ' + 'detail '.repeat(100))
+    expect(saveAs.mock.calls[0][1]).toBe('usage_errors_2026-08-03_to_2026-08-04.xlsx')
+  })
 })
 
 describe('admin UsageView ranking tab', () => {

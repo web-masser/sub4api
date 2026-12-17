@@ -7,8 +7,9 @@ import {
   setPlatformCatalog
 } from '@/constants/platformCatalog'
 
-const { updateAccountMock, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode } = vi.hoisted(() => ({
+const { updateAccountMock, getCursorEditKeys, checkMixedChannelRiskMock, previewUpstreamGroup, authIsSimpleMode } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
+  getCursorEditKeys: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
   authIsSimpleMode: { value: true }
@@ -34,6 +35,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       update: updateAccountMock,
+      getCursorEditKeys,
       previewUpstreamGroup,
       checkMixedChannelRisk: checkMixedChannelRiskMock
     },
@@ -335,6 +337,8 @@ function mountModal(account = buildAccount(), renderGroupSelector = false) {
     global: {
       stubs: {
         BaseDialog: BaseDialogStub,
+        TotpStepUpDialog: true,
+        Teleport: true,
         Select: SelectStub,
         Icon: true,
         ProxySelector: true,
@@ -348,6 +352,7 @@ function mountModal(account = buildAccount(), renderGroupSelector = false) {
 describe('EditAccountModal', () => {
   beforeEach(() => {
     authIsSimpleMode.value = true
+    getCursorEditKeys.mockReset().mockResolvedValue([{ key: 'private-01', requests_per_minute: 100, max_concurrency: 3 }])
   })
 
   afterEach(() => vi.useRealTimers())
@@ -521,6 +526,87 @@ describe('EditAccountModal', () => {
     expect(payload.credentials.model_mapping).toEqual({ 'gpt-5.2-2025-12-11': 'gpt-5.2-2025-12-11' })
     expect(payload.group_ids).toEqual([17])
     wrapper.unmount()
+  })
+
+  it('loads all Cursor keys after step-up and preserves unsaved limits across a status refresh', async () => {
+    const account = { ...buildAccount(), platform: 'cursor', credentials: {}, credentials_status: { has_api_key: true } }
+    const keys = [
+      { key: 'private-01', requests_per_minute: 100, max_concurrency: 3 },
+      { key: 'private-02', requests_per_minute: 25, max_concurrency: 2 }
+    ]
+    getCursorEditKeys.mockRejectedValueOnce({ reason: 'STEP_UP_REQUIRED' }).mockResolvedValueOnce(keys)
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'CursorKeysField' }).exists()).toBe(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    const dialog = wrapper.getComponent({ name: 'TotpStepUpDialog' })
+    ;(dialog.props() as any).controller.onVerified()
+    await flushPromises()
+    const field = wrapper.getComponent({ name: 'CursorKeysField' })
+    expect(field.findAll<HTMLInputElement>('input[type="password"]').map(input => input.element.value))
+      .toEqual(keys.map(row => row.key))
+    await field.findAll('input[type="number"]')[3].setValue(8)
+    await wrapper.setProps({ account: { ...account, current_concurrency: 1 } })
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(getCursorEditKeys).toHaveBeenCalledTimes(2)
+    expect(updateAccountMock.mock.calls[0][1].credentials).toMatchObject({
+      api_key: keys[0].key, cursor_api_keys: [keys[0], { ...keys[1], max_concurrency: 8 }]
+    })
+    await wrapper.setProps({ show: false })
+    expect(wrapper.findComponent({ name: 'CursorKeysField' }).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('discards an obsolete credential read when editing another account', async () => {
+    let finish!: (keys: unknown[]) => void
+    getCursorEditKeys.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountModal({ ...buildAccount(), platform: 'cursor' })
+    const signal = getCursorEditKeys.mock.calls[0][1]
+    await wrapper.setProps({ account: { ...buildAccount(), id: 2, platform: 'cursor' } })
+    expect(signal.aborted).toBe(true)
+    finish([{ key: 'obsolete-secret', requests_per_minute: 42, max_concurrency: 1 }])
+    await flushPromises()
+    const field = wrapper.getComponent({ name: 'CursorKeysField' })
+    expect(field.get<HTMLInputElement>('input[type="password"]').element.value).toBe('private-01')
+    await field.findAll('button').find(b => b.text() === 'admin.accounts.cursorKeys.reveal')!.trigger('click')
+    expect(field.get<HTMLInputElement>('input[type="text"]').element.value).toBe('private-01')
+    await wrapper.setProps({ account: buildAccount() })
+    expect(wrapper.findComponent({ name: 'CursorKeysField' }).exists()).toBe(false)
+    expect(getCursorEditKeys).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('loads, updates, and clears Cursor identity replies', async () => {
+    const account = buildAccount()
+    account.platform = 'cursor'
+    account.extra = { cursor_identity_replies: ['我是示例模型。', '我是另一个模型。'] }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    await flushPromises()
+    const field = wrapper.getComponent({ name: 'CursorIdentityRepliesField' })
+    expect(field.findAll('textarea').map((input) => (input.element as HTMLTextAreaElement).value))
+      .toEqual(['我是示例模型。', '我是另一个模型。'])
+    await field.findAll('textarea')[1].setValue('更新后的回答。')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.cursor_identity_replies)
+      .toEqual(['我是示例模型。', '更新后的回答。'])
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).not.toHaveProperty('cursor_api_keys')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).not.toHaveProperty('api_key')
+
+    updateAccountMock.mockClear()
+    const emptyWrapper = mountModal({ ...account, extra: { cursor_identity_replies: ['删除这条'] } })
+    await flushPromises()
+    await emptyWrapper.getComponent({ name: 'CursorIdentityRepliesField' }).get('button').trigger('click')
+    await emptyWrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('cursor_identity_replies')
   })
 
   it('loads the saved model filter and removes it when passthrough is disabled', async () => {

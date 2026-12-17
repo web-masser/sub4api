@@ -39,7 +39,7 @@ func TestCursorIncludedGatewayLive(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	account := &Account{Platform: PlatformCursor, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": key}}
-	gateway := &OpenAIGatewayService{httpUpstream: rejectCloudAgents{}}
+	gateway := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: rejectCloudAgents{}}
 
 	t.Run("chat_hi", func(t *testing.T) {
 		body := []byte(`{"model":"grok-4.7","stream":false,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
@@ -160,7 +160,7 @@ func TestCursorIncludedNativeResponsesLive(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	account := &Account{Platform: PlatformCursor, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": key}}
-	gateway := &OpenAIGatewayService{httpUpstream: rejectCloudAgents{}}
+	gateway := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: rejectCloudAgents{}}
 
 	t.Run("apply_patch", func(t *testing.T) {
 		body := []byte(`{"model":"grok-4.7","input":"Call apply_patch exactly once to create native-wire.txt. operation_type must be create_file. path must be native-wire.txt. diff must include the exact marker NATIVE-WIRE-OK. Do not call any other tool. Then stop.","tools":[{"type":"apply_patch"}]}`)

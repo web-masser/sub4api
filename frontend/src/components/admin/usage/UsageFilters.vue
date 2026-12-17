@@ -185,14 +185,12 @@
           {{ t('common.reset') }}
         </button>
         <slot name="after-reset" />
-        <template v-if="mode === 'usage'">
-          <button type="button" @click="$emit('cleanup')" class="btn btn-danger">
-            {{ t('admin.usage.cleanup.button') }}
-          </button>
-          <button type="button" @click="$emit('export')" :disabled="exporting" class="btn btn-primary">
-            {{ t('usage.exportExcel') }}
-          </button>
-        </template>
+        <button v-if="mode === 'usage'" type="button" @click="$emit('cleanup')" class="btn btn-danger">
+          {{ t('admin.usage.cleanup.button') }}
+        </button>
+        <button v-if="mode !== 'ranking'" type="button" @click="$emit('export')" :disabled="exporting" class="btn btn-primary">
+          {{ exporting ? t('usage.exporting') : t('usage.exportExcel') }}
+        </button>
       </div>
     </div>
   </div>
@@ -216,7 +214,7 @@ interface Props {
   showActions?: boolean
   modelOptions?: string[]
   /**
-   * errors 模式:隐藏用量专属字段/按钮,显示错误类型+状态码(错误请求 tab 用)
+   * errors 模式:隐藏用量专属字段,显示错误类型+状态码筛选和导出按钮(错误请求 tab 用)
    * ranking 模式:同 usage 但隐藏计费模式筛选与清理/导出按钮(用户排行 tab 用)
    */
   mode?: 'usage' | 'errors' | 'ranking'

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -70,9 +70,13 @@ type Delta struct {
 func RunObserved(ctx context.Context, apiKey string, req cursorcloud.CreateAgentRequest, pulse func() error, onDelta func(Delta) error) (cursorcloud.Run, *cursorcloud.Usage, error) {
 	ep, err := ensureBridge(ctx)
 	if err != nil {
-		return cursorcloud.Run{}, nil, err
+		return cursorcloud.Run{}, nil, cursorcloud.WrapIncludedFailure(cursorcloud.IncludedStageConfiguration, "bridge_startup", err)
 	}
-	return runAt(ctx, ep, apiKey, req, pulse, onDelta)
+	run, usage, err := runAt(ctx, ep, apiKey, req, pulse, onDelta)
+	if err != nil && !errors.Is(err, ErrInvalidToolOutput) && !errors.Is(err, ErrRoundStore) {
+		err = cursorcloud.WrapIncludedFailure(cursorcloud.IncludedStageToolCallback, "tool_round", err)
+	}
+	return run, usage, err
 }
 
 type bridgeEndpoint struct {
@@ -82,33 +86,33 @@ type bridgeEndpoint struct {
 }
 
 func runOnce(ctx context.Context, ep bridgeEndpoint, apiKey string, req cursorcloud.CreateAgentRequest, pulse func() error, onDelta func(Delta) error, tools *toolRun) (cursorcloud.Run, *cursorcloud.Usage, error) {
+	invalid := func(err error) (cursorcloud.Run, *cursorcloud.Usage, error) {
+		return cursorcloud.Run{}, nil, cursorcloud.WrapIncludedFailure(cursorcloud.IncludedStageConfiguration, "request_build", err)
+	}
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
-		return cursorcloud.Run{}, nil, errors.New("missing Cursor API key")
+		return invalid(errors.New("missing Cursor API key"))
 	}
 	if req.Model == nil || strings.TrimSpace(req.Model.ID) == "" {
-		return cursorcloud.Run{}, nil, errors.New("included run requires an explicit model")
+		return invalid(errors.New("included run requires an explicit model"))
 	}
-	if len(req.Prompt.Images) > 0 {
-		return cursorcloud.Run{}, nil, errors.New("included channel accepts text only")
+	images, err := includedSDKImages(req.Prompt.Images)
+	if err != nil {
+		return invalid(err)
 	}
 	prompt := req.Prompt.Text
 	if strings.TrimSpace(prompt) == "" {
-		return cursorcloud.Run{}, nil, errors.New("empty prompt")
+		return invalid(errors.New("empty prompt"))
 	}
 	model := *req.Model
 	if UsesIncluded(model.ID) || len(model.Params) == 0 {
 		model.Params = IncludedParams(model.ID)
 	}
-	// Never use a deployment directory or an earlier user's SDK workspace as
-	// project context. The actual project is owned by the OpenAI client.
-	cwd, err := os.MkdirTemp("", "cursor-included-turn-")
-	if err != nil {
-		return cursorcloud.Run{}, nil, err
-	}
-	defer os.RemoveAll(cwd)
+	// Cursor executes the caller-declared filesystem tools in its own workspace.
+	// The gateway does not receive that workspace root as a reliable field, so
+	// never advertise a gateway temp directory as the agent's project cwd.
 	local := map[string]any{
-		"cwd":             []string{cwd},
+		"cwd":             []string{},
 		"settingSources":  []string{},
 		"autoReview":      false,
 		"loadParentRules": false,
@@ -131,15 +135,17 @@ func runOnce(ctx context.Context, ep bridgeEndpoint, apiKey string, req cursorcl
 	options["tools"] = map[string]any{"names": names}
 	body, err := json.Marshal(map[string]any{"options": options})
 	if err != nil {
-		return cursorcloud.Run{}, nil, err
+		return invalid(err)
 	}
 	created, err := ep.postJSON(ctx, "/sdk.v1.SdkAgentService/CreateAgent", body)
 	if err != nil {
-		return cursorcloud.Run{}, nil, err
+		return cursorcloud.Run{}, nil, cursorcloud.WrapIncludedFailure(cursorcloud.IncludedStageCreateAgent, "bridge_http", err)
 	}
 	agentID := gjson.GetBytes(created, "agentId").String()
 	if agentID == "" {
-		return cursorcloud.Run{}, nil, errors.New("included bridge did not return an agent id")
+		return cursorcloud.Run{}, nil, cursorcloud.WrapIncludedFailure(
+			cursorcloud.IncludedStageCreateAgent, "bridge_protocol", errors.New("included bridge did not return an agent id"),
+		)
 	}
 	if tools != nil {
 		activeAgents.Store(agentID, tools)
@@ -147,9 +153,13 @@ func runOnce(ctx context.Context, ep bridgeEndpoint, apiKey string, req cursorcl
 	}
 	defer ep.closeAgent(agentID)
 
+	message := map[string]any{"text": prompt}
+	if len(images) > 0 {
+		message["images"] = images
+	}
 	sendBody, err := json.Marshal(map[string]any{
 		"agentId": agentID,
-		"message": map[string]string{"text": prompt},
+		"message": message,
 		"options": map[string]any{
 			// Default is false. Without this the bridge emits only the
 			// finished message, so Cursor paints the answer in one shot and
@@ -159,41 +169,94 @@ func runOnce(ctx context.Context, ep bridgeEndpoint, apiKey string, req cursorcl
 		},
 	})
 	if err != nil {
-		return cursorcloud.Run{}, nil, err
+		return invalid(err)
 	}
-	var textAcc, thinkAcc string
-	var sawLive bool
-	frames, err := ep.postStream(ctx, "/sdk.v1.SdkAgentService/Send", sendBody, pulse, func(frame []byte) error {
+	var stream sdkStream
+	stream.agentID = agentID
+	var steps completedSteps
+	ended, err := ep.postStream(ctx, "/sdk.v1.SdkAgentService/Send", sendBody, pulse, func(frame []byte) error {
 		logLiveFrame(frame)
-		if tools != nil && gjson.GetBytes(frame, "interactionUpdate.type").String() == "model-call-completed" {
-			if u := modelCallUsage(gjson.GetBytes(frame, "interactionUpdate.update.usage")); u != nil {
+		if gjson.GetBytes(frame, "interactionUpdate.type").String() == "model-call-completed" {
+			u := steps.accept(gjson.GetBytes(frame, "interactionUpdate.update"))
+			if tools != nil && u != nil {
 				tools.addStepUsage(u)
 			}
 		}
-		textDelta, thinkDelta := applyFrame(frame, &textAcc, &thinkAcc, &sawLive)
+		textDelta, thinkDelta := stream.accept(frame)
 		if onDelta == nil || (textDelta == "" && thinkDelta == "") {
 			return nil
 		}
 		return onDelta(Delta{Thinking: thinkDelta, Text: textDelta})
 	})
-	if err != nil {
-		return cursorcloud.Run{ID: agentID, AgentID: agentID}, nil, err
+	text, thinking, usage, runID, status, frameErr := stream.finish()
+	if frameErr != nil || err != nil {
+		if signal, ok := ctx.Value(failureSignalKey{}).(*atomic.Bool); ok {
+			signal.Store(true)
+		}
 	}
-	text, thinking, usage, runID, status, err := finishFromFrames(frames)
+	// Do not add step totals to a cumulative report. If it is missing,
+	// pass the confirmed cumulative steps through the same remainingUsage
+	// calculation as a normal report, including on a failed stream.
+	if (usage == nil || usage.TotalTokens == 0) && steps.total.TotalTokens > 0 {
+		usage = &steps.total
+	}
+	if f, ok := cursorcloud.IncludedFailureOf(frameErr); ok && canInspectFailedRun(f) &&
+		err == nil && ended && req.Responses && onDelta != nil && len(req.ToolOutputs) == 0 && ctx.Err() == nil {
+		runID = firstNonEmpty(runID, stream.doneID)
+		if runID != "" {
+			usage, frameErr = ep.inspectFailedRun(ctx, agentID, runID, usage, frameErr, f.Frames)
+		}
+	}
 	if runID == "" {
 		runID = agentID
 	}
 	run := cursorcloud.Run{ID: runID, AgentID: agentID, Status: status, Result: &text, Reasoning: thinking}
-	if err != nil {
-		return run, usage, err
+	if err != nil || frameErr != nil {
+		run.Status = "ERROR"
+		// The preferred diagnostic can be the SDK error even if delivery
+		// failed too. Never treat such a stream as a clean terminal result.
+		var sdkErr *cursorcloud.IncludedError
+		if (err != nil || !ended) && errors.As(frameErr, &sdkErr) {
+			sdkErr.Failure.ReadFailed = true
+		}
+		err = cursorcloud.WrapIncludedFailure(cursorcloud.IncludedStageSend, "bridge_http", err)
+		return run, usage, preferredFailure(frameErr, err)
 	}
 	if strings.TrimSpace(text) == "" {
-		return run, usage, errors.New("included run finished without text")
+		return run, usage, cursorcloud.IncludedStreamFailure(
+			cursorcloud.IncludedStageTerminal, "sdk_result", status, stream.frames, errors.New("included run finished without text"),
+		)
 	}
 	if usage == nil {
-		return run, nil, errors.New("included run finished without token usage")
+		return run, nil, cursorcloud.IncludedStreamFailure(
+			cursorcloud.IncludedStageUsage, "sdk_result", status, stream.frames, errors.New("included run finished without token usage"),
+		)
 	}
 	return run, usage, nil
+}
+
+// includedSDKImages encodes the local SDK's UserMessage image representation.
+// The SDK protocol only accepts URL-backed images on cloud-routed agents.
+func includedSDKImages(images []cursorcloud.Image) ([]map[string]any, error) {
+	if len(images) == 0 {
+		return nil, nil
+	}
+	out := make([]map[string]any, 0, len(images))
+	for i, image := range images {
+		if image.URL != "" {
+			return nil, errors.New("included channel requires inline image data; HTTP image URLs are not supported by the local SDK")
+		}
+		if image.Data == "" || image.MIMEType == "" {
+			return nil, fmt.Errorf("included image %d is missing image data or MIME type", i+1)
+		}
+		out = append(out, map[string]any{
+			"data": map[string]string{
+				"data":     image.Data,
+				"mimeType": image.MIMEType,
+			},
+		})
+	}
+	return out, nil
 }
 
 func (ep bridgeEndpoint) closeAgent(agentID string) {
@@ -224,15 +287,15 @@ func (ep bridgeEndpoint) postJSON(ctx context.Context, path string, body []byte)
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, bridgeError(resp.StatusCode, raw)
+		return nil, bridgeResponseError(resp, raw)
 	}
-	if msg := gjson.GetBytes(raw, "message").String(); gjson.GetBytes(raw, "code").Exists() && msg != "" {
-		return nil, errors.New(msg)
+	if gjson.GetBytes(raw, "code").Exists() || gjson.GetBytes(raw, "error").IsObject() {
+		return nil, bridgeError(http.StatusOK, raw)
 	}
 	return raw, nil
 }
 
-func (ep bridgeEndpoint) postStream(ctx context.Context, path string, payload []byte, pulse func() error, onFrame func([]byte) error) ([][]byte, error) {
+func (ep bridgeEndpoint) postStream(ctx context.Context, path string, payload []byte, pulse func() error, onFrame func([]byte) error) (bool, error) {
 	var framed bytes.Buffer
 	framed.WriteByte(0)
 	var n [4]byte
@@ -241,24 +304,23 @@ func (ep bridgeEndpoint) postStream(ctx context.Context, path string, payload []
 	framed.Write(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.url+path, &framed)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+ep.token)
 	req.Header.Set("Content-Type", "application/connect+json")
 	req.Header.Set("Connect-Protocol-Version", "1")
-	resp, err := ep.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, bridgeError(resp.StatusCode, raw)
-	}
-	pulseCtx, stopPulse := context.WithCancel(ctx)
-	defer stopPulse()
 	if pulse != nil {
+		// Cover a slow first header as well as gaps between frames. Join the
+		// writer before the handler can send its terminal event or be reused.
+		pulseCtx, stopPulse := context.WithCancel(ctx)
+		req = req.WithContext(pulseCtx)
+		done := make(chan struct{})
+		defer func() {
+			stopPulse()
+			<-done
+		}()
 		go func() {
+			defer close(done)
 			ticker := time.NewTicker(10 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -267,106 +329,260 @@ func (ep bridgeEndpoint) postStream(ctx context.Context, path string, payload []
 					return
 				case <-ticker.C:
 					if pulse() != nil {
+						stopPulse()
 						return
 					}
 				}
 			}
 		}()
 	}
-	return readConnectFrames(resp.Body, onFrame)
+	resp, err := ep.http.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return false, bridgeResponseError(resp, raw)
+	}
+	_, ended, err := readConnectFrames(resp.Body, onFrame)
+	return ended, err
 }
 
-func bridgeError(status int, raw []byte) error {
-	msg := strings.TrimSpace(gjson.GetBytes(raw, "message").String())
-	if msg == "" {
-		msg = strings.TrimSpace(gjson.GetBytes(raw, "error.message").String())
-	}
-	if msg == "" {
-		msg = "included bridge request failed"
-	}
-	return fmt.Errorf("included bridge HTTP %d: %s", status, msg)
+func bridgeResponseError(resp *http.Response, raw []byte) error {
+	e := bridgeError(resp.StatusCode, raw)
+	e.RetryAfter = cursorcloud.RetryAfter(resp.Header.Get("Retry-After"), time.Now())
+	return e
 }
 
-func readConnectFrames(r io.Reader, onFrame func([]byte) error) ([][]byte, error) {
+func bridgeError(status int, raw []byte) *cursorcloud.HTTPError {
+	return cursorcloud.DecodeProviderError(status, raw)
+}
+
+// A generic trailer or EOF must not replace more specific SDK feedback.
+// Conversely, a status of RUNNING alone is not a better explanation than a
+// transport failure. Keep exactly one cause so key feedback is applied once.
+func preferredFailure(first, next error) error {
+	if first == nil {
+		return next
+	}
+	if next == nil {
+		return first
+	}
+	priority := func(err error) int {
+		f, _ := cursorcloud.IncludedFailureOf(err)
+		switch f.Category {
+		case "quota_exhausted":
+			return 6
+		case "billing_required", "rate_limited":
+			return 5
+		case "incomplete_run":
+			return 0
+		case "unclassified", "bridge_error":
+			if f.ProviderCode != "" || f.Source == "sdk_message_error" || f.Source == "sdk_error_event" {
+				return 2
+			}
+			return 1
+		case "sdk_internal", "stream_interrupted", "provider_http_error":
+			return 2
+		default:
+			return 3
+		}
+	}
+	if priority(next) > priority(first) {
+		return next
+	}
+	return first
+}
+
+func readConnectFrames(r io.Reader, onFrame func([]byte) error) (int, bool, error) {
 	hdr := make([]byte, 5)
-	var frames [][]byte
+	frames := 0
+	fail := func(source string, err error) (int, bool, error) {
+		return frames, false, cursorcloud.IncludedStreamFailure(cursorcloud.IncludedStageConnectRead, source, "", frames, err)
+	}
 	for {
 		if _, err := io.ReadFull(r, hdr); err != nil {
-			if err == io.EOF && len(frames) > 0 {
-				return frames, nil
+			if err == io.EOF && frames > 0 {
+				return frames, false, nil
 			}
-			return frames, err
+			return fail("connect_header", err)
 		}
 		n := binary.BigEndian.Uint32(hdr[1:])
 		if n > 8<<20 {
-			return frames, errors.New("included bridge frame is too large")
+			return fail("connect_protocol", errors.New("included bridge frame is too large"))
 		}
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(r, buf); err != nil {
-			return frames, err
+			return fail("connect_payload", err)
+		}
+		if !gjson.ValidBytes(buf) {
+			return fail("connect_protocol", errors.New("invalid JSON frame"))
 		}
 		flags := hdr[0]
+		if (flags != 0 && flags != 2) || !gjson.ParseBytes(buf).IsObject() {
+			return fail("connect_protocol", errors.New("invalid Connect envelope"))
+		}
 		if flags&0x02 != 0 {
-			if msg := gjson.GetBytes(buf, "error.message").String(); msg != "" {
-				return frames, errors.New(msg)
+			if problem := gjson.GetBytes(buf, "error"); problem.Exists() && problem.Type != gjson.Null {
+				if !problem.IsObject() {
+					return fail("connect_protocol", errors.New("invalid Connect trailer"))
+				}
+				return fail("connect_trailer", bridgeError(http.StatusOK, buf))
 			}
-			return frames, nil
+			return frames, true, nil
 		}
 		if onFrame != nil {
 			if err := onFrame(buf); err != nil {
-				return frames, err
+				return fail("delta_delivery", err)
 			}
 		}
-		frames = append(frames, buf)
+		frames++
 	}
 }
 
-func finishFromFrames(frames [][]byte) (string, string, *cursorcloud.Usage, string, string, error) {
-	var textAcc, thinkAcc, runID, status, failure string
-	var usage *cursorcloud.Usage
-	var sawLive bool
-	for _, frame := range frames {
-		if errMsg := gjson.GetBytes(frame, "error.message").String(); errMsg != "" {
-			return textAcc, thinkAcc, usage, runID, status, errors.New(errMsg)
+// Read only explicit failure fields. Some SDK versions emit a default
+// error enum or an empty error object on successful progress messages.
+func sdkFailureFields(node gjson.Result) (code, message string) {
+	nested := node.Get("error")
+	code = firstNonEmpty(node.Get("errorCode").String(), node.Get("error_code").String(), nested.Get("code").String())
+	switch strings.ToUpper(code) {
+	case "0", "OK", "NONE", "UNSPECIFIED", "ERROR_CODE_UNSPECIFIED":
+		code = ""
+	}
+	message = firstNonEmpty(node.Get("errorMessage").String(), node.Get("error_message").String(), nested.Get("message").String())
+	if message == "" && nested.Type == gjson.String {
+		message = nested.String()
+	}
+	return code, message
+}
+
+// An SDK Send may span many tool rounds and tens of thousands of events.
+// Reduce it once as frames arrive; do not retain and reparse the entire
+// transport stream during terminal processing or cancellation.
+type sdkStream struct {
+	text, thinking        strings.Builder
+	runID, status, source string
+	agentID, doneID       string
+	retryBlocked          string
+	usage                 *cursorcloud.Usage
+	frames                int
+	sawLive, failed       bool
+	failure               error
+}
+
+func (s *sdkStream) record(err error) {
+	e := cursorcloud.IncludedStreamFailure(cursorcloud.IncludedStageTerminal, s.source, s.status, s.frames, err)
+	s.failure = preferredFailure(s.failure, e)
+}
+
+func (s *sdkStream) accept(frame []byte) (string, string) {
+	s.frames++
+	if agent := gjson.GetBytes(frame, "done.agentId").String(); s.agentID != "" && agent != "" && agent != s.agentID {
+		s.retryBlocked = "agent_mismatch"
+	}
+	if id := gjson.GetBytes(frame, "done.runId").String(); id != "" {
+		if (s.runID != "" && s.runID != id) || (s.doneID != "" && s.doneID != id) {
+			s.retryBlocked = "run_mismatch"
 		}
-		applyFrame(frame, &textAcc, &thinkAcc, &sawLive)
-		if id := firstNonEmpty(
-			gjson.GetBytes(frame, "result.runId").String(),
-			gjson.GetBytes(frame, "result.result.runId").String(),
-			gjson.GetBytes(frame, "sdkMessage.message.run_id").String(),
-			gjson.GetBytes(frame, "sdkMessage.message.runId").String(),
-		); id != "" {
-			runID = id
-		}
-		if s := firstNonEmpty(
-			gjson.GetBytes(frame, "result.status").String(),
-			gjson.GetBytes(frame, "result.result.status").String(),
-			gjson.GetBytes(frame, "sdkMessage.message.status").String(),
-		); s != "" {
-			status = s
-		}
-		if gjson.GetBytes(frame, "sdkMessage.type").String() == "status" {
-			if msg := gjson.GetBytes(frame, "sdkMessage.message.message").String(); msg != "" {
-				failure = msg
+		s.doneID = id
+	}
+	if id := firstNonEmpty(
+		gjson.GetBytes(frame, "result.runId").String(),
+		gjson.GetBytes(frame, "result.result.runId").String(),
+		gjson.GetBytes(frame, "sdkMessage.message.run_id").String(),
+		gjson.GetBytes(frame, "sdkMessage.message.runId").String(),
+	); id != "" {
+		if (s.runID != "" && s.runID != id) || (s.doneID != "" && s.doneID != id) {
+			s.retryBlocked = "run_mismatch"
+			// Never assign a different run's counters or content to the
+			// original failed request.
+			if s.failed {
+				return "", ""
 			}
 		}
-		if msg := gjson.GetBytes(frame, "result.result.errorMessage").String(); msg != "" {
-			failure = msg
+		s.runID = id
+	}
+	if status := firstNonEmpty(
+		gjson.GetBytes(frame, "result.status").String(),
+		gjson.GetBytes(frame, "result.result.status").String(),
+		gjson.GetBytes(frame, "sdkMessage.message.status").String(),
+	); status != "" {
+		if s.failed && !failedSDKStatus(status) && failedSDKStatus(s.status) {
+			s.retryBlocked = "conflicting_status"
 		}
-		if u := usageFrom(frame); u != nil {
-			usage = u
+		s.status = status
+		s.failed = s.failed || failedSDKStatus(status)
+	}
+	if u := usageFrom(frame); u != nil {
+		// A bridge may serialize a final default (all-zero) usage
+		// message. It must not erase an earlier confirmed report.
+		if s.usage == nil || u.TotalTokens > 0 {
+			s.usage = u
+		}
+	} else if s.retryBlocked == "" && hasUsageEvidence(frame) {
+		s.retryBlocked = "incomplete_usage"
+	}
+	if gjson.GetBytes(frame, "error").IsObject() {
+		s.source, s.failed = "sdk_error_event", true
+		s.record(bridgeError(http.StatusOK, frame))
+		return "", ""
+	}
+	if typ := gjson.GetBytes(frame, "sdkMessage.type").String(); typ == "status" || typ == "error" {
+		s.source = "sdk_status"
+		m := gjson.GetBytes(frame, "sdkMessage.message")
+		code, msg := sdkFailureFields(m)
+		failedStatus := strings.Contains(strings.ToUpper(s.status), "ERROR") || strings.Contains(strings.ToUpper(s.status), "FAILED")
+		if typ == "error" || failedStatus {
+			code = firstNonEmpty(code, m.Get("code").String())
+		}
+		if typ == "error" {
+			s.source = "sdk_message_error"
+			if m.Type == gjson.String {
+				msg = m.String()
+			}
+		}
+		explicit := typ == "error" || msg != "" || (s.status == "" && code != "")
+		s.failed = s.failed || explicit
+		// Progress such as "waiting for rate limit" is not a rejection.
+		if explicit || code != "" || s.status == "" || failedStatus {
+			s.record(cursorcloud.ProviderError(http.StatusOK, code, firstNonEmpty(msg, m.Get("message").String())))
 		}
 	}
-	if status == "" {
-		status = "FINISHED"
-	}
-	if !strings.Contains(strings.ToUpper(status), "FINISHED") {
-		if failure == "" {
-			failure = "included run ended with status " + status
+	if result := gjson.GetBytes(frame, "result"); result.IsObject() {
+		s.source = "sdk_result"
+		code, msg := sdkFailureFields(result)
+		if inner := result.Get("result"); inner.IsObject() {
+			innerCode, innerMsg := sdkFailureFields(inner)
+			code, msg = firstNonEmpty(innerCode, code), firstNonEmpty(innerMsg, msg)
 		}
-		return textAcc, thinkAcc, usage, runID, "ERROR", errors.New(failure)
+		if msg != "" || (code != "" && !strings.Contains(strings.ToUpper(s.status), "FINISHED")) {
+			s.record(cursorcloud.ProviderError(http.StatusOK, code, msg))
+			s.failed = true
+		}
+		// An error result may carry diagnostic text instead of an answer.
+		if s.failed || strings.HasSuffix(strings.ToUpper(s.status), "ERROR") || strings.HasSuffix(strings.ToUpper(s.status), "FAILED") {
+			return "", ""
+		}
 	}
-	return textAcc, thinkAcc, usage, runID, "FINISHED", nil
+	return applyFrame(frame, &s.text, &s.thinking, &s.sawLive)
+}
+
+func (s *sdkStream) finish() (string, string, *cursorcloud.Usage, string, string, error) {
+	f, _ := cursorcloud.IncludedFailureOf(s.failure)
+	if s.failed || (s.status != "" && !strings.Contains(strings.ToUpper(s.status), "FINISHED")) || (s.status == "" && f.Category == "quota_exhausted") {
+		if s.failure == nil {
+			s.source = firstNonEmpty(s.source, "sdk_status")
+			s.record(cursorcloud.ProviderError(http.StatusOK, "", ""))
+		}
+		var failure *cursorcloud.IncludedError
+		if errors.As(s.failure, &failure) {
+			failure.Failure.Frames = s.frames
+			failure.Failure.RetryBlocked = s.retryBlocked
+		}
+		return s.text.String(), s.thinking.String(), s.usage, s.runID, "ERROR", s.failure
+	}
+	return s.text.String(), s.thinking.String(), s.usage, s.runID, "FINISHED", nil
 }
 
 // applyFrame folds one bridge frame into the running text and thinking.
@@ -374,7 +590,7 @@ func finishFromFrames(frames [][]byte) (string, string, *cursorcloud.Usage, stri
 // sawLive is set once a token arrives on interactionUpdate. After that, the
 // sdkMessage copy of the same token is ignored. enableDeltas emits both, and
 // appending both prints every character twice.
-func applyFrame(frame []byte, textAcc, thinkAcc *string, sawLive *bool) (textDelta, thinkDelta string) {
+func applyFrame(frame []byte, textAcc, thinkAcc *strings.Builder, sawLive *bool) (textDelta, thinkDelta string) {
 	if text, thinking := interactionDeltas(frame); text != "" || thinking != "" {
 		if sawLive != nil {
 			*sawLive = true
@@ -524,56 +740,19 @@ func resultText(frame []byte) string {
 // adoptResult keeps the final bridge text without appending it again when the
 // streamed deltas already contain the answer. A divergent copy is ignored so
 // the client does not see the answer twice.
-func adoptResult(acc *string, result string) string {
-	if result == "" || acc == nil {
+func adoptResult(acc *strings.Builder, result string) string {
+	if !strings.HasPrefix(result, acc.String()) {
 		return ""
 	}
-	prev := *acc
-	if prev == result || strings.HasPrefix(prev, result) {
-		return ""
-	}
-	if prev == "" || strings.HasPrefix(result, prev) {
-		*acc = result
-		return result[len(prev):]
-	}
-	return ""
+	return takeNew(acc, result)
 }
 
-func takeNew(acc *string, next string) string {
-	if next == "" {
-		return ""
-	}
-	prev := ""
-	if acc != nil {
-		prev = *acc
-	}
-	merged := mergeStream(prev, next)
-	if acc != nil {
-		*acc = merged
-	}
-	if strings.HasPrefix(merged, prev) {
-		return merged[len(prev):]
-	}
-	return ""
-}
-
-func mergeStream(acc, next string) string {
-	if next == "" {
-		return acc
-	}
-	if acc == "" {
-		return next
-	}
-	if next == acc {
-		return acc
-	}
-	// A longer value that already begins with what we have is a snapshot.
-	// A short token is a delta even when it happens to be a prefix of the
-	// text so far (the token "2" after "20 + 22").
-	if len(next) > len(acc) && strings.HasPrefix(next, acc) {
-		return next
-	}
-	return acc + next
+func takeNew(acc *strings.Builder, next string) string {
+	// An identical or growing snapshot contributes only its unseen suffix.
+	// A shorter token matching the opening of the text is still a delta.
+	next = strings.TrimPrefix(next, acc.String())
+	acc.WriteString(next)
+	return next
 }
 
 func assistantText(frame []byte) string {
@@ -613,6 +792,34 @@ func firstPresent(values ...string) string {
 	return ""
 }
 
+func failedSDKStatus(status string) bool {
+	switch strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(status)), "RUN_LIFECYCLE_STATUS_") {
+	case "ERROR", "FAILED":
+		return true
+	}
+	return false
+}
+
+// A partial or malformed report is not billable, but it is also not proof
+// that the run was unmetered. Keep both decisions independent.
+func hasUsageEvidence(frame []byte) bool {
+	if !bytes.Contains(frame, []byte(`"usage"`)) {
+		return false
+	}
+	if gjson.GetBytes(frame, "sdkMessage.type").String() == "usage" {
+		return true
+	}
+	if node := gjson.GetBytes(frame, "interactionUpdate.update.usage"); node.Exists() && node.Type != gjson.Null {
+		return modelCallUsage(node) == nil
+	}
+	for _, path := range []string{"result.result.usage", "sdkMessage.message.usage", "result.usage"} {
+		if node := gjson.GetBytes(frame, path); node.Exists() && node.Type != gjson.Null {
+			return true
+		}
+	}
+	return false
+}
+
 func usageFrom(frame []byte) *cursorcloud.Usage {
 	if gjson.GetBytes(frame, "sdkMessage.type").String() == "usage" {
 		node := gjson.GetBytes(frame, "sdkMessage.message")
@@ -633,15 +840,43 @@ func usageFrom(frame []byte) *cursorcloud.Usage {
 }
 
 func usageFromNode(node gjson.Result) (*cursorcloud.Usage, bool) {
-	if !node.Exists() || !node.IsObject() {
-		return nil, false
+	u := modelCallUsage(node)
+	return u, u != nil
+}
+
+// Per Send, not per HTTP request. A repeated completion must not reappear
+// as new usage after the first tool round has already been accounted for.
+type completedSteps struct {
+	seen  map[[32]byte]struct{}
+	total cursorcloud.Usage
+}
+
+func (s *completedSteps) accept(update gjson.Result) *cursorcloud.Usage {
+	u := modelCallUsage(update.Get("usage"))
+	if u == nil || u.TotalTokens <= 0 {
+		return nil
 	}
-	in := jsonInt(node.Get("inputTokens"))
-	out := jsonInt(node.Get("outputTokens"))
-	cacheRead := jsonInt(node.Get("cacheReadTokens"))
-	cacheWrite := jsonInt(node.Get("cacheWriteTokens"))
-	total := jsonInt(node.Get("totalTokens"))
-	return disjointUsage(in, out, cacheRead, cacheWrite, total)
+	var identity string
+	if id := strings.TrimSpace(update.Get("modelCallId").String()); id != "" {
+		identity = "id:" + id
+	} else {
+		identity = "event:" + update.Raw
+	}
+	key := sha256.Sum256([]byte(identity))
+	if s.seen == nil {
+		s.seen = make(map[[32]byte]struct{})
+	}
+	if _, duplicate := s.seen[key]; duplicate {
+		return nil
+	}
+	next := s.total
+	addUsage(&next, u)
+	if !usageExportedValid(next) {
+		return nil
+	}
+	s.seen[key] = struct{}{}
+	s.total = next
+	return u
 }
 
 func modelCallUsage(node gjson.Result) *cursorcloud.Usage {
@@ -649,7 +884,11 @@ func modelCallUsage(node gjson.Result) *cursorcloud.Usage {
 		return nil
 	}
 	in, out := jsonInt(node.Get("inputTokens")), jsonInt(node.Get("outputTokens"))
-	u, _ := disjointUsage(in, out, jsonInt(node.Get("cacheReadTokens")), jsonInt(node.Get("cacheWriteTokens")), in+out)
+	total := in + out // SDK completed-step input already includes the cached tokens.
+	if reported := node.Get("totalTokens"); reported.Exists() {
+		total = jsonInt(reported)
+	}
+	u, _ := disjointUsage(in, out, jsonInt(node.Get("cacheReadTokens")), jsonInt(node.Get("cacheWriteTokens")), total)
 	return u
 }
 
@@ -657,12 +896,16 @@ func jsonInt(v gjson.Result) int {
 	if !v.Exists() {
 		return 0
 	}
-	if v.Type == gjson.Number {
-		return int(v.Int())
+	if v.Type != gjson.Number && v.Type != gjson.String {
+		return -1
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(v.String()))
+	raw := v.Raw
+	if v.Type == gjson.String {
+		raw = v.String()
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil {
-		return 0
+		return -1
 	}
 	return n
 }
@@ -715,17 +958,27 @@ func usageExportedValid(u cursorcloud.Usage) bool {
 }
 
 var (
-	bridgeMu   sync.Mutex
-	bridgeProc *exec.Cmd
+	bridgeGate = make(chan struct{}, 1)
+	bridgeDone <-chan struct{}
 	bridgeEP   bridgeEndpoint
 	workDir    string
 )
 
 func ensureBridge(ctx context.Context) (bridgeEndpoint, error) {
-	bridgeMu.Lock()
-	defer bridgeMu.Unlock()
-	if bridgeProc != nil && bridgeProc.Process != nil && bridgeEP.url != "" {
-		if bridgeProc.ProcessState == nil {
+	select {
+	case bridgeGate <- struct{}{}:
+		defer func() { <-bridgeGate }()
+	case <-ctx.Done():
+		return bridgeEndpoint{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return bridgeEndpoint{}, err
+	}
+	if bridgeDone != nil {
+		select {
+		case <-bridgeDone:
+			bridgeDone = nil
+		default:
 			return bridgeEP, nil
 		}
 	}
@@ -754,20 +1007,23 @@ func ensureBridge(ctx context.Context) (bridgeEndpoint, error) {
 	if err := cmd.Start(); err != nil {
 		return bridgeEndpoint{}, fmt.Errorf("start included bridge: %w", err)
 	}
-	go func() { _ = cmd.Wait() }()
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
 	lines := make(chan string, 64)
-	var drain atomic.Bool
+	drain := make(chan struct{})
+	defer close(drain)
 	scan := func(r io.Reader) {
 		scanner := bufio.NewScanner(r)
 		scanner.Buffer(make([]byte, 64*1024), 8<<20)
+	read:
 		for scanner.Scan() {
-			if drain.Load() {
-				continue
-			}
 			select {
 			case lines <- scanner.Text():
-			case <-ctx.Done():
-				return
+			case <-drain:
+				break read
 			}
 		}
 		// A diagnostic line larger than the scanner buffer used to stop the reader.
@@ -781,6 +1037,8 @@ func ensureBridge(ctx context.Context) (bridgeEndpoint, error) {
 	var notes []string
 	for {
 		select {
+		case <-done:
+			return bridgeEndpoint{}, fmt.Errorf("included bridge exited during startup%s", formatBridgeNotes(notes))
 		case <-ctx.Done():
 			_ = cmd.Process.Kill()
 			return bridgeEndpoint{}, fmt.Errorf("included bridge startup canceled: %w", ctx.Err())
@@ -812,21 +1070,18 @@ func ensureBridge(ctx context.Context) (bridgeEndpoint, error) {
 				_ = cmd.Process.Kill()
 				return bridgeEndpoint{}, err
 			}
-			drain.Store(true)
-			go func() {
-				for range lines {
-				}
-			}()
 			ep := bridgeEndpoint{
 				url:   strings.TrimRight(info.URL, "/"),
 				token: strings.TrimSpace(string(token)),
 				http:  &http.Client{Timeout: 0, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 			}
-			if err := bindToolCallback(ctx, ep); err != nil {
+			registerCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+			defer stop()
+			if err := bindToolCallback(registerCtx, ep); err != nil {
 				_ = cmd.Process.Kill()
-				return bridgeEndpoint{}, err
+				return bridgeEndpoint{}, cursorcloud.WrapIncludedFailure(cursorcloud.IncludedStageToolCallback, "callback_registration", err)
 			}
-			bridgeProc = cmd
+			bridgeDone = done
 			bridgeEP = ep
 			return ep, nil
 		}

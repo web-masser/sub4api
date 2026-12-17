@@ -2376,7 +2376,17 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		ctx = s.withOpenAIProfitControlGate(ctx, groupID)
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
-	if targetAccountID, ok := ctx.Value(codexTicketDiagnosticTargetKey{}).(int64); ok && targetAccountID > 0 {
+	targetAccountID, _ := ctx.Value(openAICursorIncludedContinuationAccountKey{}).(int64)
+	if targetAccountID > 0 && platform != PlatformCursor {
+		return nil, OpenAIAccountScheduleDecision{}, ErrNoAvailableAccounts
+	}
+	if codexTargetAccountID, ok := ctx.Value(codexTicketDiagnosticTargetKey{}).(int64); ok && codexTargetAccountID > 0 {
+		if targetAccountID > 0 && targetAccountID != codexTargetAccountID {
+			return nil, OpenAIAccountScheduleDecision{}, ErrNoAvailableAccounts
+		}
+		targetAccountID = codexTargetAccountID
+	}
+	if targetAccountID > 0 {
 		accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
 		if err != nil {
 			return nil, OpenAIAccountScheduleDecision{}, err

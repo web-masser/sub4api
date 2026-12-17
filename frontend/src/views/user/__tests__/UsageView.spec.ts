@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { read, utils } from 'xlsx'
 
 import UsageView from '../UsageView.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -12,6 +13,7 @@ const {
   getDashboardModels,
   getDashboardSnapshotV2,
   listMyErrorRequests,
+  saveAs,
   list,
   getAvailable,
   showError,
@@ -24,6 +26,7 @@ const {
   getDashboardModels: vi.fn(),
   getDashboardSnapshotV2: vi.fn(),
   listMyErrorRequests: vi.fn(),
+  saveAs: vi.fn(),
   list: vi.fn(),
   getAvailable: vi.fn(),
   showError: vi.fn(),
@@ -66,6 +69,7 @@ const messages: Record<string, string> = {
   'usage.compactionOnly': 'Compaction Only',
   'usage.exporting': 'Exporting',
   'usage.exportCsv': 'Export CSV',
+  'usage.exportExcel': 'Export Excel',
   'usage.failedToLoad': 'Failed to load',
   'usage.noDataToExport': 'No data',
   'usage.preparingExport': 'Preparing export',
@@ -75,6 +79,8 @@ const messages: Record<string, string> = {
   'common.refresh': 'Refresh',
   'common.reset': 'Reset',
 }
+
+vi.mock('file-saver', () => ({ saveAs }))
 
 vi.mock('@/api', () => ({
   usageAPI: {
@@ -155,6 +161,7 @@ function mountUsageView() {
     global: {
       stubs: {
         AppLayout: simpleStub,
+        UsageExportProgress: true,
         Pagination: true,
         Select: true,
         DateRangePicker: true,
@@ -178,6 +185,7 @@ describe('user UsageView', () => {
     getDashboardModels.mockReset()
     getDashboardSnapshotV2.mockReset()
     listMyErrorRequests.mockReset()
+    saveAs.mockClear()
     list.mockReset()
     getAvailable.mockReset()
     showError.mockReset()
@@ -417,6 +425,70 @@ describe('user UsageView', () => {
     expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
     expect(getDashboardModels).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
     expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
+  })
+
+  it('exports every filtered error page in the selected order with only user-facing data', async () => {
+    const records = Array.from({ length: 101 }, (_, i) => ({
+      id: i + 1, created_at: '2026-03-08T00:00:00Z', key_name: 'demo-key', key_deleted: false,
+      model: 'gpt-5.4', category: 'rate_limit', status_code: 429, request_type: 2, platform: 'openai',
+      inbound_endpoint: '/v1/responses', client_ip: '203.0.113.10', group_name: 'demo-group',
+      user_agent: 'demo-client', message: `=error ${i}\n${'详情'.repeat(150)}`,
+      account_name: 'private-account', upstream_endpoint: '/private', error_body: 'private-body',
+    }))
+    listMyErrorRequests.mockImplementation(async ({ page, page_size }) => ({
+      items: records.slice((page - 1) * page_size, page * page_size),
+      total: records.length, page, page_size, pages: Math.ceil(records.length / page_size),
+    }))
+    const wrapper = mountUsageView()
+    await flushPromises()
+    wrapper.getComponent(DateRangePicker).vm.$emit('change', { startDate: '2026-03-01', endDate: '2026-03-08', preset: null })
+    await wrapper.findAll('button').find((button) => button.text() === 'Error records')!.trigger('click')
+    const vm = wrapper.vm as any
+    Object.assign(vm.errorFilter, { model: ' gpt ', category: 'rate_limit', api_key_id: 1, status_code: 429 })
+    const table = wrapper.getComponent({ name: 'UserErrorRequestsTable' })
+    table.vm.$emit('sort', 'status_code', 'asc')
+    table.vm.$emit('update:page', 3)
+    await flushPromises()
+    const activeQuery = listMyErrorRequests.mock.calls.at(-1)![0]
+    expect(activeQuery).toMatchObject({
+      page: 3, start_date: '2026-03-01', end_date: '2026-03-08', model: 'gpt',
+      category: 'rate_limit', api_key_id: 1, status_code: 429, sort_by: 'status_code', sort_order: 'asc',
+    })
+    listMyErrorRequests.mockClear()
+    await wrapper.findAll('button').find((button) => button.text() === 'Export Excel')!.trigger('click')
+    await vi.waitFor(() => expect(saveAs).toHaveBeenCalledTimes(1))
+    expect(listMyErrorRequests.mock.calls.map(([params]) => params)).toEqual([
+      { ...activeQuery, page: 1, page_size: 100 },
+      { ...activeQuery, page: 2, page_size: 100 },
+    ])
+    expect(vm.errorPage).toBe(3)
+    const [blob, filename] = saveAs.mock.calls[0]
+    expect(filename).toBe('usage_errors_2026-03-01_to_2026-03-08.xlsx')
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result as ArrayBuffer)
+      reader.onerror = () => reject(reader.error)
+      reader.readAsArrayBuffer(blob)
+    })
+    const workbook = read(new Uint8Array(buffer), { type: 'array' })
+    const [headers, ...rows] = utils.sheet_to_json<unknown[]>(workbook.Sheets[workbook.SheetNames[0]], { header: 1 })
+    expect(rows.map((row) => row[headers.indexOf('usage.errors.message')])).toEqual(records.map((r) => r.message))
+    expect(rows[0]).toEqual(expect.arrayContaining([
+      'demo-key', 'gpt-5.4', '/v1/responses', '203.0.113.10', 'demo-group', 'Stream', 'openai', 429, 'demo-client',
+    ]))
+    expect(JSON.stringify(rows)).not.toContain('private')
+    wrapper.unmount()
+  })
+
+  it('does not download a workbook when no error requests match', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    await wrapper.findAll('button').find((button) => button.text() === 'Error records')!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find((button) => button.text() === 'Export Excel')!.trigger('click')
+    await vi.waitFor(() => expect(showWarning).toHaveBeenCalledWith('No data'))
+    expect(saveAs).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('exports csv with current filters and without admin-only fields', async () => {

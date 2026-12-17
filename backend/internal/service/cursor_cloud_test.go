@@ -39,7 +39,7 @@ func TestCursorCloudOpenAIForward(t *testing.T) {
 	}{{"chat", false, false, false}, {"chat SSE", true, false, true}, {"chat SSE without usage", true, false, false}, {"responses", false, true, false}, {"responses SSE", true, true, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var paths []string
-			s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(r *http.Request) (*http.Response, error) {
+			s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(r *http.Request) (*http.Response, error) {
 				paths = append(paths, r.Method+" "+r.URL.RequestURI())
 				k, p, ok := r.BasicAuth()
 				require.True(t, ok)
@@ -151,7 +151,7 @@ func TestCursorCloudErrorBoundaries(t *testing.T) {
 	}{{"tools", `,"tools":[{"type":"function"}]`, "", false, 400}, {"failed", "", "ERROR", false, 502}, {"no usage", "", "FINISHED", true, 502}, {"ambiguous POST", "", "", false, 502}} {
 		t.Run(tc.name, func(t *testing.T) {
 			posts := 0
-			s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(r *http.Request) (*http.Response, error) {
+			s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(r *http.Request) (*http.Response, error) {
 				if r.Method == "POST" {
 					posts++
 					if tc.terminal == "" {
@@ -210,7 +210,7 @@ func TestCursorCloudSettlesOnlyKnownRunUsage(t *testing.T) {
 				ctx, disconnect := context.WithCancel(context.Background())
 				defer disconnect()
 				var calls []string
-				s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
+				s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
 					path := req.Method + " " + req.URL.RequestURI()
 					calls = append(calls, path)
 					require.NoError(t, req.Context().Err())
@@ -392,7 +392,7 @@ func TestCursorCloudExpiredRequestDoesNotCreateRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 0)
 	defer cancel()
 	calls := 0
-	s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
+	s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
 		require.Equal(t, "/v1/agents", req.URL.Path)
 		return nil, req.Context().Err()
@@ -410,7 +410,7 @@ func TestCursorCloudExpiredRequestDoesNotCreateRun(t *testing.T) {
 func TestCursorCloudCanceledCreateDoesNotWriteToDisconnectedClient(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
+	s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
 		cancel()
 		return nil, req.Context().Err()
 	})}
@@ -426,7 +426,7 @@ func TestCursorCloudCanceledCreateDoesNotWriteToDisconnectedClient(t *testing.T)
 
 func TestCursorCloudCreateRateLimitIsAnOpenAIError(t *testing.T) {
 	calls := 0
-	s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
+	s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
 		return cursorReply(http.StatusTooManyRequests, "private upstream error body"), nil
 	})}
@@ -446,7 +446,7 @@ func TestCursorCloudCreateRateLimitIsAnOpenAIError(t *testing.T) {
 func TestCursorCloudUsageLimitIsQuotaNotInvalidRequest(t *testing.T) {
 	const upstream = `{"error":{"code":"usage_limit_exceeded","message":"On-demand usage is required. Enable on-demand usage at https://www.cursor.com/dashboard?tab=settings SECRET"}}`
 	calls := 0
-	s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(*http.Request) (*http.Response, error) {
+	s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(*http.Request) (*http.Response, error) {
 		calls++
 		return cursorReply(http.StatusBadRequest, upstream), nil
 	})}
@@ -481,7 +481,7 @@ func TestCursorCloudUsageLimitIsQuotaNotInvalidRequest(t *testing.T) {
 
 func TestCursorCloudUpstreamCreateTimeoutDoesNotFailOver(t *testing.T) {
 	calls := 0
-	s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
+	s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
 		require.Equal(t, "POST", req.Method)
 		return cursorReply(http.StatusGatewayTimeout, ""), nil
@@ -509,7 +509,7 @@ func TestCursorCloudDefaultModelUsesAccountDefault(t *testing.T) {
 			a := cursorTestAccount()
 			delete(a.Credentials, "model_mapping")
 			var calls []string
-			s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
+			s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
 				calls = append(calls, req.Method+" "+req.URL.RequestURI())
 				switch req.URL.Path {
 				case "/v1/models":
@@ -542,7 +542,7 @@ func TestCursorCloudDefaultModelUsesAccountDefault(t *testing.T) {
 
 func TestCursorCloudDefaultDiscoveryFailureDoesNotCreateRun(t *testing.T) {
 	calls := 0
-	s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
+	s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
 		require.Equal(t, "GET /v1/models", req.Method+" "+req.URL.Path)
 		return cursorReply(http.StatusServiceUnavailable, ""), nil
@@ -561,7 +561,7 @@ func TestCursorCloudResponsesRestoresCompositeAlias(t *testing.T) {
 	ctx := WithCompositeRouteDecision(context.Background(), CompositeRouteDecision{
 		Matched: true, TargetPlatform: PlatformCursor, PublicModel: "visible-to-client", UpstreamModel: "public",
 	})
-	s := &OpenAIGatewayService{httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
+	s := &OpenAIGatewayService{cursorKeyStore: newTestCursorStore(), httpUpstream: cursorMockTransport(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/v1/agents":
 			b, err := io.ReadAll(req.Body)

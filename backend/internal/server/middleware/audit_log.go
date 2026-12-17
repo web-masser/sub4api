@@ -111,6 +111,7 @@ func truncateAuditExtraString(value string, limit int) string {
 
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
+	"GET /api/v1/admin/accounts/:id/cursor-edit-keys":                     "admin.accounts.cursor_keys.read",
 	"GET /api/v1/admin/accounts/codex-ticket-fingerprint":                 "admin.codex_ticket.fingerprint.read",
 	"GET /api/v1/admin/accounts/:id/codex-ticket-invalidations/:event_id": "admin.codex_ticket.invalidation.read",
 	"GET /api/v1/admin/accounts/data":                                     "admin.accounts.export",

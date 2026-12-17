@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MACOS-DO/sub4api/internal/config"
+	"github.com/MACOS-DO/sub4api/internal/pkg/cursorkeys"
 	"github.com/MACOS-DO/sub4api/internal/pkg/ip"
 	"github.com/MACOS-DO/sub4api/internal/pkg/logger"
 	"github.com/MACOS-DO/sub4api/internal/pkg/openai"
@@ -469,6 +470,8 @@ var ErrNoAvailableCompactAccounts = errors.New("no available accounts support /r
 // OpenAIGatewayService handles OpenAI API gateway operations
 type OpenAIGatewayService struct {
 	accountRepo           AccountRepository
+	cursorKeyStore        cursorkeys.Store
+	cursorReplies         cursorReplyCache
 	usageLogRepo          UsageLogRepository
 	usageBillingRepo      UsageBillingRepository
 	userRepo              UserRepository
@@ -595,7 +598,9 @@ func NewOpenAIGatewayService(
 			cfg.Gateway.CodexIdentity.EffectiveSandboxMode(),
 		)
 	}
+	cursorStore, _ := accountRepo.(cursorkeys.Store)
 	svc := &OpenAIGatewayService{
+		cursorKeyStore:      cursorStore,
 		accountRepo:         accountRepo,
 		usageLogRepo:        usageLogRepo,
 		usageBillingRepo:    usageBillingRepo,

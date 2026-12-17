@@ -40,6 +40,12 @@
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
 
+      <CursorIdentityRepliesField
+        v-if="account.platform === 'cursor'"
+        v-model="cursorIdentityRepliesDraft"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      />
+
       <OpenAIBPSAccountFields v-if="account.platform === 'openai_bps'" v-model="bpsDraft" editing :expires-at="String(account.credentials?.expires_at ?? '')" :credential-state="account.bps_credential_state" :account-status="account.status" :schedulable="account.schedulable" />
 
       <fieldset v-if="isAnthropicOAuthAccount" class="space-y-4" data-testid="anthropic-oauth-credentials">
@@ -283,7 +289,15 @@
           </div>
           <p class="input-hint mt-2">{{ t('admin.accounts.cnProviders.zhipuTeam.hint') }}</p>
         </div>
-        <div>
+        <template v-if="account.platform === 'cursor'">
+          <CursorKeysField v-if="cursorKeysDraft" :model-value="cursorKeysDraft" @update:model-value="editCursorKeys" />
+          <div v-else-if="cursorKeysError" role="alert" class="space-y-2 text-sm text-red-600">
+            <p>{{ cursorKeysError }}</p>
+            <button type="button" class="btn btn-secondary" @click="cursorKeysRetry++">{{ t('admin.accounts.retry') }}</button>
+          </div>
+          <p v-else role="status" class="input-hint">{{ t('common.loading') }}</p>
+        </template>
+        <div v-else>
           <label class="input-label">{{ t('admin.accounts.apiKey') }}</label>
           <input
             v-model="editApiKey"
@@ -304,7 +318,6 @@
                       ? 'xai-...'
                       : account.platform === 'typesafe'
                         ? 'ts-...'
-                        : account.platform === 'cursor' ? 'Cursor API key'
                         : 'sk-ant-...'
             "
           />
@@ -3453,7 +3466,7 @@
           type="submit"
           form="edit-account-form"
           @click="bpsTestAfterSave = false"
-          :disabled="submitting"
+          :disabled="submitting || (account.platform === 'cursor' && !cursorKeysDraft)"
           class="btn btn-primary"
           data-tour="account-form-submit"
         >
@@ -3482,6 +3495,9 @@
       </div>
     </template>
   </BaseDialog>
+  <Teleport to="body">
+    <TotpStepUpDialog v-if="show && account?.platform === 'cursor'" :controller="cursorStepUp" />
+  </Teleport>
 
   <!-- Mixed Channel Warning Dialog -->
   <ConfirmDialog
@@ -3498,6 +3514,11 @@
 
 <script setup lang="ts">
 import OpenAIBPSAccountFields from './OpenAIBPSAccountFields.vue'
+import CursorIdentityRepliesField from './CursorIdentityRepliesField.vue'
+import CursorKeysField from './CursorKeysField.vue'
+import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import { useStepUp, isStepUpBlocked, stepUpBlockReason } from '@/composables/useStepUp'
+import { cursorKeysForSave, type CursorKeyConfig } from '@/utils/cursorKeys'
 import { newBPSAccountDraft, bpsCredentials } from '@/utils/openaiBps'
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -3783,6 +3804,50 @@ interface TempUnschedRuleForm {
 const submitting = ref(false)
 const editBaseUrl = ref('https://api.anthropic.com')
 const editApiKey = ref('')
+const cursorKeysDraft = ref<CursorKeyConfig[] | null>(null)
+const cursorKeysModified = ref(false)
+function editCursorKeys(keys: CursorKeyConfig[]) {
+  cursorKeysDraft.value = keys
+  cursorKeysModified.value = true
+}
+const cursorKeysError = ref('')
+const cursorKeysRetry = ref(0)
+const cursorStepUp = useStepUp()
+// Only the explicit edit flow can read secrets. Never attach them to the
+// shared account object, or replace this draft on list/usage refresh.
+watch(
+  [() => props.show && props.account?.platform === 'cursor' ? props.account.id : null, cursorKeysRetry],
+  async ([id], _, onCleanup) => {
+    cursorKeysDraft.value = null
+    cursorKeysModified.value = false
+    cursorKeysError.value = ''
+    if (!id) return
+    const controller = new AbortController()
+    onCleanup(() => {
+      controller.abort()
+      cursorStepUp.onCancel()
+      cursorKeysDraft.value = null
+    })
+    try {
+      const keys = await cursorStepUp.run(async () => {
+        try {
+          return await adminAPI.accounts.getCursorEditKeys(id, controller.signal)
+        } catch (err) {
+          // A stale 403 must not open a prompt for a closed/different account.
+          controller.signal.throwIfAborted()
+          throw err
+        }
+      })
+      if (!controller.signal.aborted) cursorKeysDraft.value = keys
+    } catch (err) {
+      if (controller.signal.aborted) return
+      cursorKeysError.value = isStepUpBlocked(err)
+        ? t(stepUpBlockReason(err) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN' ? 'stepUp.adminApiKeyForbidden' : 'stepUp.notEnabled')
+        : t('admin.accounts.cursorKeys.loadFailed')
+    }
+  },
+  { immediate: true }
+)
 const isAnthropicOAuthAccount = computed(
   () => props.account?.platform === 'anthropic' && props.account.type === 'oauth'
 )
@@ -4661,6 +4726,7 @@ const mixedChannelWarningMessageText = computed(() => {
 })
 
 const bpsDraft = ref(newBPSAccountDraft())
+const cursorIdentityRepliesDraft = ref<string[]>([])
 const bpsTestAfterSave = ref(false)
 
 const form = reactive({
@@ -4839,6 +4905,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   mixedScheduling.value = false
   allowOverages.value = false
 	const extra = newAccount.extra as Record<string, unknown> | undefined
+	cursorIdentityRepliesDraft.value = Array.isArray(extra?.cursor_identity_replies)
+	  ? extra.cursor_identity_replies.filter((reply): reply is string => typeof reply === 'string')
+	  : []
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
@@ -5268,7 +5337,7 @@ watch(
     if (!show || !newAccount) {
       return
     }
-    if (!wasShow || newAccount !== previousAccount) {
+    if (!wasShow || (newAccount.platform === 'cursor' ? newAccount.id !== previousAccount?.id : newAccount !== previousAccount)) {
       syncFormFromAccount(newAccount)
       loadTLSProfiles()
     }
@@ -5953,7 +6022,22 @@ const handleSubmit = async () => {
       // 两者都无才报错。
       const hasExistingApiKey =
         props.account.credentials_status?.has_api_key ?? Boolean(currentCredentials.api_key)
-      if (editApiKey.value.trim()) {
+      if (props.account.platform === 'cursor') {
+        if (!cursorKeysDraft.value) return
+        // Leave unchanged secrets on the server. Saving just a name must not
+        // restore an older key pool if a second admin has rotated it.
+        delete newCredentials.api_key
+        delete newCredentials.cursor_api_keys
+        if (cursorKeysModified.value) {
+          const keys = cursorKeysForSave(cursorKeysDraft.value)
+          if (!keys) {
+            appStore.showError(t('admin.accounts.cursorKeys.invalid'))
+            return
+          }
+          newCredentials.cursor_api_keys = keys
+          newCredentials.api_key = keys[0].key
+        }
+      } else if (editApiKey.value.trim()) {
         newCredentials.api_key = editApiKey.value.trim()
       } else if (!hasExistingApiKey) {
         appStore.showError(t('admin.accounts.apiKeyIsRequired'))
@@ -6667,6 +6751,16 @@ const handleSubmit = async () => {
       } else {
         delete newExtra.upstream_request_id_header
       }
+      updatePayload.extra = newExtra
+    }
+
+    if (props.account.platform === 'cursor') {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) ||
+        (props.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      const replies = cursorIdentityRepliesDraft.value.map((reply) => reply.trim()).filter(Boolean)
+      if (replies.length) newExtra.cursor_identity_replies = replies
+      else delete newExtra.cursor_identity_replies
       updatePayload.extra = newExtra
     }
 
